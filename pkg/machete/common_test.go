@@ -113,3 +113,20 @@ func TestDotfilesListSkipsTemporaryStagingFiles(t *testing.T) {
 		t.Fatalf("listed files = %v, %v", files, err)
 	}
 }
+
+func TestNormalizeDotfilePathCleansEquivalentNames(t *testing.T) {
+	for _, path := range []string{".config/editor/settings", "./.config//editor/./settings", "dotfiles/.config/editor/settings"} {
+		got, err := NormalizeDotfilePath(path)
+		if err != nil || got != ".config/editor/settings" {
+			t.Errorf("NormalizeDotfilePath(%q) = %q, %v", path, got, err)
+		}
+	}
+}
+
+func TestProfileNameRejectsDirectoryAliases(t *testing.T) {
+	for _, name := range []string{".", ".."} {
+		if err := ProfileValidName(name); err == nil {
+			t.Errorf("expected profile name %q to be rejected", name)
+		}
+	}
+}
