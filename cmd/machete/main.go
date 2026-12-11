@@ -675,7 +675,6 @@ func runTrack(cmd *cobra.Command, args []string) error {
 func runUntrack(cmd *cobra.Command, args []string) error {
 	repoDir := projectDir()
 	dotfilesDir := machete.DotfilesDir(repoDir, "default")
-	home := os.Getenv("HOME")
 
 	for _, p := range args {
 		rel, err := machete.NormalizeDotfilePath(p)
@@ -683,24 +682,9 @@ func runUntrack(cmd *cobra.Command, args []string) error {
 			fmt.Fprintf(os.Stderr, "Invalid dotfile path: %s\n", p)
 			return err
 		}
-		repoFile := machete.DotfileRepoPath(dotfilesDir, rel)
-		homeFile := machete.DotfileHomePath(rel)
-
-		if !machete.FileExists(repoFile) {
-			return fmt.Errorf("Cannot untrack %s: not found in dotfiles/", rel)
+		if err := machete.UntrackDotfile(dotfilesDir, rel); err != nil {
+			return fmt.Errorf("cannot untrack %s: %w", rel, err)
 		}
-
-		if machete.FileExists(homeFile) {
-			if target, err := os.Readlink(homeFile); err == nil {
-				if strings.TrimPrefix(target, home+"/") == rel {
-					os.Remove(homeFile)
-					os.MkdirAll(filepath.Dir(homeFile), 0755)
-					os.Rename(repoFile, homeFile)
-				}
-			}
-		}
-
-		os.Remove(repoFile)
 		fmt.Printf("Untracked %s\n", rel)
 	}
 	return nil

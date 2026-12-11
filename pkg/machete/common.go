@@ -448,21 +448,16 @@ func DotfileRepoPath(dotfilesDir, relPath string) string {
 
 // DotfileCanonicalPath returns the canonical absolute path.
 func DotfileCanonicalPath(path string) (string, error) {
-	dir := filepath.Dir(path)
-	base := filepath.Base(path)
-	if DirExists(dir) {
-		cd, err := os.Getwd()
-		if err != nil {
-			return path, nil
-		}
-		if err := os.Chdir(dir); err != nil {
-			return path, nil
-		}
-		defer os.Chdir(cd)
-		cwd, _ := os.Getwd()
-		return filepath.Join(cwd, base), nil
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
 	}
-	return path, nil
+	// Resolve directory aliases while leaving the final entry itself intact.
+	dir, err := filepath.EvalSymlinks(filepath.Dir(absolute))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, filepath.Base(absolute)), nil
 }
 
 // CopyHomeToRepo copies a home file into the repo's dotfiles/.
@@ -513,9 +508,12 @@ func DotfileSymlinkPointsTo(linkPath, expectedPath string) bool {
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(filepath.Dir(linkPath), target)
 	}
-	canonicalTarget, _ := DotfileCanonicalPath(target)
-	canonicalExpected, _ := DotfileCanonicalPath(expectedPath)
-	return canonicalTarget == canonicalExpected
+	canonicalTarget, err := DotfileCanonicalPath(target)
+	if err != nil {
+		return false
+	}
+	canonicalExpected, err := DotfileCanonicalPath(expectedPath)
+	return err == nil && canonicalTarget == canonicalExpected
 }
 
 // SnapshotTag generate snapshot tag.
