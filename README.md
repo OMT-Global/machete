@@ -225,7 +225,7 @@ situation.
 - When `profiles/base/` exists, it is always applied first and named profiles layer on top of it.
 - Named profiles live under `profiles/<name>/`.
 - `--profile <name>` works with `setup`, `snapshot`, `sync`, `doctor`, and `diff`.
-- The last explicit `--profile` is stored in `~/.machete/profile` and reused on later commands.
+- Explicit profile selections are stored in `~/.machete/profile` and reused on later commands. A plan or uninstall preview applies its selection to that invocation only.
 
 ```bash
 mkdir -p profiles/base
@@ -282,7 +282,9 @@ Files in `dotfiles/` are **symlinked** (not copied) into `$HOME` by
 
 To start tracking a new file, run `./machete track PATH`. This copies
 `~/PATH` into `dotfiles/PATH` and replaces the home file with a symlink
-back into the repo. Machete refuses non-portable paths such as auth
+back into the active profile. The original home file is backed up. If the
+profile already contains different contents or permissions, track stops so
+you can choose which copy to keep. Machete refuses non-portable paths such as auth
 state, sessions, caches, `.env` files, SSH/GitHub/AWS/Kubernetes
 credentials, and filenames that look token-, cookie-, credential-,
 session-, or secret-bearing. (Yes, we will save you from yourself.)
@@ -298,6 +300,9 @@ To undo the machine-local dotfile install without touching the repo
 copy, run `./machete uninstall --dotfiles` for a dry run, then
 `./machete uninstall --dotfiles --apply` to remove repo-managed symlinks
 and restore the newest `<file>.bak.<timestamp>` backup when one exists.
+Setup backs up an existing regular file or foreign symlink before installing
+a link. Repeated setup skips links already pointing to the effective profile
+file. Uninstall skips independent files and links.
 
 `./machete snapshot` refreshes portable files already tracked under
 `dotfiles/` and skips any tracked path that matches the non-portable
