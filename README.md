@@ -287,9 +287,12 @@ state, sessions, caches, `.env` files, SSH/GitHub/AWS/Kubernetes
 credentials, and filenames that look token-, cookie-, credential-,
 session-, or secret-bearing. (Yes, we will save you from yourself.)
 
-To stop tracking a file, run `./machete untrack PATH`. If the home file
-is still symlinked to the repo copy, machete converts it back into a
-regular file before removing `dotfiles/PATH`.
+To stop tracking a file, run `./machete untrack PATH`. A managed symlink
+becomes a regular file in your home directory with the same contents and
+permissions. If your home path already contains an independent regular
+file or a link to one, Machete keeps that home entry and removes the repo
+copy. A missing home path or a broken link stops the command and preserves
+`dotfiles/PATH` for recovery.
 
 To undo the machine-local dotfile install without touching the repo
 copy, run `./machete uninstall --dotfiles` for a dry run, then
