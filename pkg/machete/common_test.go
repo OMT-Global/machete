@@ -89,3 +89,44 @@ func sameStrings(got, want []string) bool {
 	}
 	return true
 }
+
+func TestNamedProfileWithoutBaseUsesItsOwnRoot(t *testing.T) {
+	repo := t.TempDir()
+	want := filepath.Join(repo, "profiles", "work")
+	if err := os.MkdirAll(want, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if got := ProfileLayerDirs(repo, "work"); len(got) != 1 || got[0] != want {
+		t.Fatalf("profile layers = %v, want [%s]", got, want)
+	}
+}
+
+func TestDotfilesListSkipsTemporaryStagingFiles(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{".machete-stage-12345", ".zshrc"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, err := DotfilesList(dir)
+	if err != nil || len(files) != 1 || files[0] != filepath.Join(dir, ".zshrc") {
+		t.Fatalf("listed files = %v, %v", files, err)
+	}
+}
+
+func TestNormalizeDotfilePathCleansEquivalentNames(t *testing.T) {
+	for _, path := range []string{".config/editor/settings", "./.config//editor/./settings", "dotfiles/.config/editor/settings"} {
+		got, err := NormalizeDotfilePath(path)
+		if err != nil || got != ".config/editor/settings" {
+			t.Errorf("NormalizeDotfilePath(%q) = %q, %v", path, got, err)
+		}
+	}
+}
+
+func TestProfileNameRejectsDirectoryAliases(t *testing.T) {
+	for _, name := range []string{".", ".."} {
+		if err := ProfileValidName(name); err == nil {
+			t.Errorf("expected profile name %q to be rejected", name)
+		}
+	}
+}

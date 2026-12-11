@@ -176,7 +176,7 @@ func ProfileLayerDirs(repoDir, name string) []string {
 	if _, err := os.Stat(base); err == nil {
 		return []string{base, filepath.Join(ProfilesPath(repoDir), name)}
 	}
-	return []string{repoDir}
+	return []string{ProfileRoot(repoDir, name)}
 }
 
 // ProfileLayerBrewfiles returns Brewfile paths from all profile layers.
@@ -229,24 +229,41 @@ func ReadActiveProfile(repoDir string) string {
 
 // WriteActiveProfile writes the active profile name to both global and local files.
 func WriteActiveProfile(repoDir, name string) error {
-	af := ActiveProfileFile()
-	if err := os.MkdirAll(filepath.Dir(af), 0755); err != nil {
-		return err
+	value := name + "\n"
+	for _, path := range []string{ActiveProfileFile(), filepath.Join(repoDir, activeProfileFile)} {
+		current, err := os.ReadFile(path)
+		if err == nil && string(current) == value {
+			continue
+		}
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, []byte(value), 0644); err != nil {
+			return err
+		}
 	}
-	if err := os.WriteFile(af, []byte(name+"\n"), 0644); err != nil {
-		return err
-	}
-	legacy := filepath.Join(repoDir, activeProfileFile)
-	if err := os.MkdirAll(filepath.Dir(legacy), 0755); err != nil {
-		return err
-	}
-	return os.WriteFile(legacy, []byte(name+"\n"), 0644)
+	return nil
 }
 
 var validProfileNameRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
-// ResolveProfile returns the effective profile name.
+// ResolveProfile remembers an explicitly selected profile for future commands.
 func ResolveProfile(repoDir, explicitName string) (string, error) {
+	name, err := LookupProfile(repoDir, explicitName)
+	if err != nil || explicitName == "" {
+		return name, err
+	}
+	if err := WriteActiveProfile(repoDir, name); err != nil {
+		return "", err
+	}
+	return name, nil
+}
+
+// LookupProfile selects the effective profile without changing the active selection.
+func LookupProfile(repoDir, explicitName string) (string, error) {
 	name := explicitName
 	if name == "" {
 		name = ReadActiveProfile(repoDir)
@@ -254,20 +271,14 @@ func ResolveProfile(repoDir, explicitName string) (string, error) {
 	if name == "" {
 		name = MACHETE_DEFAULT_PROFILE
 	}
-	if !validProfileNameRe.MatchString(name) {
-		return "", fmt.Errorf("invalid profile name: %s", name)
-	}
-	if explicitName != "" {
-		if !ProfileExists(repoDir, name) {
-			return "", fmt.Errorf("unknown profile: %s", name)
-		}
-		if err := WriteActiveProfile(repoDir, name); err != nil {
-			return "", err
-		}
-		return name, nil
+	if err := ProfileValidName(name); err != nil {
+		return "", err
 	}
 	if ProfileExists(repoDir, name) {
 		return name, nil
+	}
+	if explicitName != "" {
+		return "", fmt.Errorf("unknown profile: %s", name)
 	}
 	return MACHETE_DEFAULT_PROFILE, nil
 }
@@ -359,10 +370,23 @@ func DotfilesDefaultPaths() []string {
 
 // DotfilesList returns all tracked files in the dotfiles directory.
 func DotfilesList(dotfilesDir string) ([]string, error) {
-	if !DirExists(dotfilesDir) {
+	info, err := os.Lstat(dotfilesDir)
+	if os.IsNotExist(err) {
 		return nil, nil
 	}
-	return WalkFiles(dotfilesDir)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("expected a directory at %s", dotfilesDir)
+	}
+	files, err := WalkFiles(dotfilesDir)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(files, func(path string) bool {
+		return strings.HasPrefix(filepath.Base(path), ".machete-stage-")
+	}), nil
 }
 
 // DotfilesHasTrackedFiles returns true if the dotfiles directory has files.
@@ -375,7 +399,8 @@ var portableDenyPatterns = []struct {
 	re     *regexp.Regexp
 	reason string
 }{
-	{regexp.MustCompile(`(?i)^\.env(\.\*)?$`), "machine-local environment file"},
+	{regexp.MustCompile(`(^|/)\.machete-stage-[^/]*$`), "temporary Machete file"},
+	{regexp.MustCompile(`(?i)(^|/)\.env(\..*)?$`), "machine-local environment file"},
 	{regexp.MustCompile(`^\.claude(?:/|$)`), "local agent auth, sessions, or cache state"},
 	{regexp.MustCompile(`^\.codex(?:/|$)`), "local agent auth, sessions, or cache state"},
 	{regexp.MustCompile(`^\.machete(?:/|$)`), "local agent auth, sessions, or cache state"},
@@ -430,10 +455,10 @@ func NormalizeDotfilePath(path string) (string, error) {
 	if path == "" || path == "." || path == ".." {
 		return "", fmt.Errorf("invalid dotfile path: %s", path)
 	}
-	if strings.HasPrefix(path, "../") || strings.Contains(path, "/..") {
+	if !filepath.IsLocal(path) || strings.HasPrefix(path, "../") || strings.Contains(path, "/..") {
 		return "", fmt.Errorf("dotfile path must be relative: %s", path)
 	}
-	return path, nil
+	return filepath.Clean(path), nil
 }
 
 // DotfileHomePath returns the path in the user's home directory.
@@ -794,7 +819,7 @@ func RenderDefaultsScript(preset string) string {
 
 // ProfileValidName validates a profile name.
 func ProfileValidName(name string) error {
-	if !validProfileNameRe.MatchString(name) {
+	if name == "." || name == ".." || !validProfileNameRe.MatchString(name) {
 		return fmt.Errorf("invalid profile name: %s (use only letters, numbers, dots, dashes, and underscores)", name)
 	}
 	return nil

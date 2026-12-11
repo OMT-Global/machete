@@ -11,8 +11,10 @@ import (
 
 // UntrackDotfile leaves the home file usable before removing the repository entry.
 func UntrackDotfile(dotfilesDir, rel string) error {
-	repoFile := DotfileRepoPath(dotfilesDir, rel)
-	homeFile := DotfileHomePath(rel)
+	homeFile, repoFile, err := checkedDotfilePaths(dotfilesDir, rel)
+	if err != nil {
+		return err
+	}
 	source, err := os.Lstat(repoFile)
 	if err != nil {
 		return err
@@ -75,7 +77,7 @@ func moveDotfileAcrossDevices(repoFile, homeFile string, source, link os.FileInf
 	}
 
 	// An editor or another untrack may have replaced either entry during the copy.
-	if err := checkUntrackSource(repoFile, source); err != nil {
+	if err := checkDotfileUnchanged(repoFile, source); err != nil {
 		return err
 	}
 	currentLink, err := os.Lstat(homeFile)
@@ -88,20 +90,20 @@ func moveDotfileAcrossDevices(repoFile, homeFile string, source, link os.FileInf
 	if err := os.Rename(temp.Name(), homeFile); err != nil {
 		return err
 	}
-	if err := checkUntrackSource(repoFile, source); err != nil {
+	if err := checkDotfileUnchanged(repoFile, source); err != nil {
 		return err
 	}
 	return os.Remove(repoFile)
 }
 
-func checkUntrackSource(path string, original os.FileInfo) error {
+func checkDotfileUnchanged(path string, original os.FileInfo) error {
 	current, err := os.Lstat(path)
 	if err != nil {
 		return err
 	}
 	if !os.SameFile(original, current) || original.Size() != current.Size() ||
 		original.Mode() != current.Mode() || !original.ModTime().Equal(current.ModTime()) {
-		return fmt.Errorf("%s changed while copying; inspect both files before retrying", path)
+		return fmt.Errorf("%s changed during the operation; inspect both files before retrying", path)
 	}
 	return nil
 }

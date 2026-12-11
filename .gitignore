@@ -1,6 +1,7 @@
 .claude/
 .codex/
 .machete/
+.machete-stage-*
 .env
 .env.*
 !.env.example
