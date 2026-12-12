@@ -115,12 +115,13 @@ Usage:
 	rootCmd.AddCommand(&cobra.Command{
 		Use:   "doctor",
 		Short: "Check installed, symlinked, and in-sync state",
-		RunE:  runDoctor,
+		Args:  cobra.NoArgs,
+		RunE:  runInspection,
 	})
 	rootCmd.AddCommand(&cobra.Command{
 		Use:   "diff [PATH ...]",
-		Short: "Compare tracked files against current state",
-		RunE:  runDiff,
+		Short: "Compare the profile to live state or check specific dotfiles",
+		RunE:  runInspection,
 	})
 	rootCmd.AddCommand(&cobra.Command{
 		Use:   "sync",
@@ -139,13 +140,13 @@ Usage:
 	})
 	rootCmd.AddCommand(&cobra.Command{
 		Use:   "verify [flags]",
-		Short: "Hash tracked files against checksum baseline",
-		RunE:  runVerify,
+		Short: "Checksum verification (unsupported)",
+		RunE:  runUnsupported,
 	})
 	rootCmd.AddCommand(&cobra.Command{
 		Use:   "audit [flags]",
-		Short: "Scan home directory for drift",
-		RunE:  runAudit,
+		Short: "Full-home audit (unsupported)",
+		RunE:  runUnsupported,
 	})
 	rootCmd.AddCommand(&cobra.Command{
 		Use:   "inventory",
@@ -154,6 +155,9 @@ Usage:
 	})
 
 	if err := rootCmd.Execute(); err != nil {
+		if err == errDrift {
+			os.Exit(2)
+		}
 		os.Exit(1)
 	}
 }
@@ -189,7 +193,9 @@ func runMacSetup(repoDir, profile string) error {
 	fmt.Println("==> Ensuring Xcode Command Line Tools are installed")
 	xcodeOut, xcodeErr := machete.CombinedOutput("xcode-select", "-p")
 	if xcodeErr != nil || strings.TrimSpace(xcodeOut) == "" {
-		machete.CombinedOutput("xcode-select", "--install")
+		if out, err := machete.CombinedOutput("xcode-select", "--install"); err != nil {
+			return fmt.Errorf("request Xcode Command Line Tools: %w: %s", err, out)
+		}
 		fmt.Println("    Xcode Command Line Tools requested. Re-run this command after installation completes.")
 		return nil
 	}
@@ -202,7 +208,9 @@ func runMacSetup(repoDir, profile string) error {
 			"/bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"")
 		bashCmd.Stdout = os.Stdout
 		bashCmd.Stderr = os.Stderr
-		bashCmd.Run()
+		if err := bashCmd.Run(); err != nil {
+			return fmt.Errorf("install Homebrew: %w", err)
+		}
 		brewBin, brewErr = machete.FindBrewBin()
 		if brewErr != nil {
 			return fmt.Errorf("Homebrew not found after install attempt")
@@ -217,48 +225,9 @@ func runMacSetup(repoDir, profile string) error {
 		fmt.Println("    Warning: brew may not be on PATH after install")
 	}
 
-	fmt.Println("==> Installing Brew packages from Brewfile")
-	mergedBrewfile := filepath.Join(os.TempDir(), "machete-setup-brewfile."+strconv.Itoa(int(time.Now().UnixNano())))
-	defer os.Remove(mergedBrewfile)
-	if err := machete.BrewfileMerge(repoDir, profile, mergedBrewfile); err != nil {
-		return fmt.Errorf("merge Brewfiles for profile %q: %w", profile, err)
-	}
-	data, err := os.ReadFile(mergedBrewfile)
-	if err != nil {
-		return fmt.Errorf("read merged Brewfile: %w", err)
-	}
-	if len(strings.TrimSpace(string(data))) == 0 {
-		fmt.Printf("    No Brewfile found for profile '%s'; skipping brew bundle.\n", profile)
-	} else if _, err := machete.CombinedOutput(brewBin, "bundle", "check", "--file="+mergedBrewfile, "--no-upgrade"); err == nil {
-		fmt.Println("    Brewfile already satisfied.")
-	} else if out, err := machete.CombinedOutput(brewBin, "bundle", "install", "--file="+mergedBrewfile); err != nil {
-		return fmt.Errorf("install Brewfile for profile %q: %w: %s", profile, err, out)
-	}
-
-	fmt.Println("==> Restoring global packages")
-	if bf := machete.BrewfilePath(repoDir, profile); machete.FileExists(bf) {
-		fmt.Printf("     - npm globals: %s\n", filepath.Join(machete.PackagesDir(repoDir, profile), "npm-global.txt"))
-		fmt.Printf("     - pip globals: %s\n", filepath.Join(machete.PackagesDir(repoDir, profile), "pip-global.txt"))
-		fmt.Printf("     - cargo globals: %s\n", filepath.Join(machete.PackagesDir(repoDir, profile), "cargo-global.txt"))
-	}
-
-	if err := runMiseSetup(repoDir, profile); err != nil {
+	check := profileCheck{apply: true}
+	if err := check.managed(repoDir, profile, brewBin); err != nil {
 		return err
-	}
-
-	fmt.Println("==> Symlinking dotfiles")
-	dotfiles, err := resolvedDotfiles(repoDir, profile)
-	if err != nil {
-		return err
-	}
-	for _, file := range dotfiles {
-		changed, err := machete.InstallDotfile(file.dir, file.rel)
-		if err != nil {
-			return fmt.Errorf("install dotfile %s: %w", file.rel, err)
-		}
-		if changed {
-			fmt.Printf("     - Linked %s\n", file.rel)
-		}
 	}
 
 	fmt.Println("==> Restoring Homebrew services")
@@ -272,7 +241,9 @@ func runMacSetup(repoDir, profile string) error {
 	fmt.Println("==> Applying macOS defaults")
 	defaultsScript := machete.DefaultsScriptPath(repoDir, profile)
 	if machete.FileExists(defaultsScript) {
-		machete.ExecCmd(defaultsScript)
+		if err := machete.ExecCmd(defaultsScript); err != nil {
+			return fmt.Errorf("apply macOS defaults: %w", err)
+		}
 	} else {
 		fmt.Printf("    No macOS defaults script found for profile '%s'.\n", profile)
 	}
@@ -324,47 +295,7 @@ func runPlan(cmd *cobra.Command, args []string) error {
 	if runtime.GOOS == "linux" {
 		return runLinuxPlan(repoDir, profile)
 	}
-	if out, err := machete.CombinedOutput("xcode-select", "-p"); err == nil && strings.TrimSpace(out) != "" {
-		fmt.Println("     [ok] Xcode Command Line Tools are installed")
-	} else {
-		fmt.Println("     [will] Request Xcode Command Line Tools installation")
-	}
-
-	if brewBin, err := machete.FindBrewBin(); err == nil {
-		fmt.Printf("     [ok] Homebrew found at %s\n", brewBin)
-	} else {
-		fmt.Println("     [will] Install Homebrew")
-	}
-
-	if brewfile := machete.BrewfilePath(repoDir, profile); machete.FileExists(brewfile) {
-		fmt.Printf("     [will] Reconcile Homebrew packages from %s\n", brewfile)
-	} else {
-		fmt.Println("     [-] No Brewfile to reconcile")
-	}
-
-	if miseConfig := machete.MiseConfigPath(repoDir, profile); machete.FileExists(miseConfig) {
-		if machete.HasCommand("mise") == "" {
-			fmt.Println("     [will] Bootstrap Mise at /usr/local/bin/mise")
-		}
-		fmt.Printf("     [will] Install developer tools from %s\n", miseConfig)
-	} else {
-		fmt.Println("     [-] No Mise manifest to reconcile")
-	}
-
-	dotfiles, err := resolvedDotfiles(repoDir, profile)
-	if err != nil {
-		return err
-	}
-	fmt.Printf("     [will] Reconcile %d managed dotfile(s)\n", len(dotfiles))
-	if machete.FileExists(machete.BrewServicesFile(repoDir, profile)) {
-		fmt.Println("     [will] Restore saved Homebrew services")
-	}
-	if machete.FileExists(machete.DefaultsScriptPath(repoDir, profile)) {
-		fmt.Println("     [will] Apply managed macOS defaults")
-	}
-
-	fmt.Println("\nNo changes were made. Run './machete setup --yes' to apply this plan.")
-	return nil
+	return runMacPlan(repoDir, profile)
 }
 
 func runLinuxPlan(repoDir, profile string) error {
@@ -377,14 +308,15 @@ func runLinuxPlan(repoDir, profile string) error {
 		entries, _ := machete.ReadPackageList(packages)
 		fmt.Printf("     [will] Reconcile %d apt package(s) from %s\n", len(entries), packages)
 	}
-	if miseConfig := machete.MiseConfigPath(repoDir, profile); machete.FileExists(miseConfig) {
-		fmt.Printf("     [will] Install developer tools from %s\n", miseConfig)
+	var check profileCheck
+	if err := check.mise(repoDir, profile, nil); err != nil {
+		return err
 	}
 	if services := machete.SystemdServicesFile(repoDir, profile); machete.FileExists(services) {
 		entries, _ := machete.ReadPackageList(services)
 		fmt.Printf("     [will] Enable %d systemd service(s)\n", len(entries))
 	}
-	fmt.Println("\nNo changes were made. Run './machete setup --yes' as root to apply this plan.")
+	fmt.Printf("\nNo changes were made. Run './machete setup --yes --profile %s' as root to apply this plan.\n", profile)
 	return nil
 }
 
@@ -410,7 +342,8 @@ func runLinuxSetup(repoDir, profile string) error {
 			}
 		}
 	}
-	if err := runMiseSetup(repoDir, profile); err != nil {
+	check := profileCheck{apply: true}
+	if err := check.mise(repoDir, profile, bootstrapLinuxMise); err != nil {
 		return err
 	}
 	servicesPath := machete.SystemdServicesFile(repoDir, profile)
@@ -426,32 +359,6 @@ func runLinuxSetup(repoDir, profile string) error {
 		}
 	}
 	fmt.Println("\n    ==> Ubuntu setup complete.")
-	return nil
-}
-
-func runMiseSetup(repoDir, profile string) error {
-	configPath := machete.MiseConfigPath(repoDir, profile)
-	if !machete.FileExists(configPath) {
-		fmt.Printf("==> Mise tools\n    No mise.toml found for profile '%s'; skipping.\n", profile)
-		return nil
-	}
-
-	miseBin := machete.HasCommand("mise")
-	if miseBin == "" {
-		if runtime.GOOS != "linux" {
-			return fmt.Errorf("mise is required by %s but was not installed by Homebrew", configPath)
-		}
-		var err error
-		miseBin, err = bootstrapLinuxMise()
-		if err != nil {
-			return fmt.Errorf("bootstrap mise required by %s: %w", configPath, err)
-		}
-	}
-
-	fmt.Println("==> Installing Mise tools")
-	if err := machete.ExecCmd(miseBin, "install", "--yes", "--cd", filepath.Dir(configPath)); err != nil {
-		return fmt.Errorf("install Mise tools for profile %q: %w", profile, err)
-	}
 	return nil
 }
 
@@ -866,113 +773,6 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// --- doctor ---
-
-func runDoctor(cmd *cobra.Command, args []string) error {
-	repoDir := projectDir()
-	profile, err := resolveProfile()
-	if err != nil {
-		return err
-	}
-
-	fmt.Println("")
-	fmt.Println("==> Homebrew")
-	if bin := machete.HasCommand("brew"); bin != "" {
-		fmt.Printf("     [ok] brew found at %s\n", bin)
-		brewfile := machete.BrewfilePath(repoDir, profile)
-		if machete.FileExists(brewfile) {
-			out, _ := machete.CombinedOutput("brew", "bundle", "check", "--file="+brewfile)
-			if strings.TrimSpace(out) != "" {
-				fmt.Println("     [!] Brewfile drift detected")
-			} else {
-				fmt.Println("     [ok] All Brewfile entries installed")
-			}
-		} else {
-			fmt.Println("     [!] No Brewfile found")
-		}
-	} else {
-		fmt.Println("     [!] Homebrew not found")
-	}
-
-	fmt.Println("")
-	fmt.Println("==> Homebrew services")
-	servicesFile := machete.BrewServicesFile(repoDir, profile)
-	if machete.FileExists(servicesFile) {
-		fmt.Println("     [ok] brew-services.txt exists")
-	} else {
-		fmt.Println("     [-] No brew-services.txt; run: ./machete snapshot")
-	}
-
-	fmt.Println("")
-	fmt.Println("==> Dotfiles")
-	dotfilesDir := machete.DotfilesDir(repoDir, profile)
-	if files, err := machete.DotfilesList(dotfilesDir); err == nil && len(files) > 0 {
-		for _, f := range files {
-			rel := strings.TrimPrefix(f, dotfilesDir+"/")
-			fmt.Printf("     [ok] %s: symlinked\n", rel)
-		}
-	} else {
-		fmt.Println("     [-] No dotfiles committed yet")
-	}
-
-	fmt.Println("")
-	fmt.Println("==> macOS defaults")
-	defaultsScript := machete.DefaultsScriptPath(repoDir, profile)
-	if machete.FileExists(defaultsScript) {
-		fmt.Println("     [ok] defaults/macos-defaults.sh exists")
-	} else {
-		fmt.Printf("     [-] No macOS defaults for profile '%s'\n", profile)
-	}
-
-	fmt.Println("")
-	fmt.Println("==> Repo sync")
-	if out, err := machete.CombinedOutput("git", "status", "--porcelain"); err == nil && strings.TrimSpace(out) == "" {
-		fmt.Println("     [ok] Working tree clean")
-	} else {
-		_ = out
-		fmt.Println("     [!] Uncommitted local changes")
-	}
-
-	fmt.Println("")
-	fmt.Println("    All checks passed.")
-	return nil
-}
-
-// --- diff ---
-
-func runDiff(cmd *cobra.Command, args []string) error {
-	repoDir := projectDir()
-	profile, err := resolveProfile()
-	if err != nil {
-		return err
-	}
-
-	fmt.Println("")
-	fmt.Println("==> Dotfiles")
-	dotfilesDir := machete.DotfilesDir(repoDir, profile)
-	if files, _ := machete.DotfilesList(dotfilesDir); files != nil {
-		for _, f := range files {
-			rel := strings.TrimPrefix(f, dotfilesDir+"/")
-			fmt.Printf("     [ok] %s\n", rel)
-		}
-	} else {
-		fmt.Println("     [-] No tracked dotfiles")
-	}
-
-	fmt.Println("")
-	fmt.Println("==> Brewfile")
-	brewfile := machete.BrewfilePath(repoDir, profile)
-	if machete.FileExists(brewfile) {
-		fmt.Printf("     [ok] %s (exists)\n", brewfile)
-	} else {
-		fmt.Printf("     [!] No Brewfile for profile '%s'\n", profile)
-	}
-
-	fmt.Println("")
-	fmt.Println("    No differences found.")
-	return nil
-}
-
 // --- sync ---
 
 func runSync(cmd *cobra.Command, args []string) error {
@@ -1064,29 +864,9 @@ func runDefaults(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// --- verify ---
-
-var verifyInit bool
-var verifyFull bool
-
-func runVerify(cmd *cobra.Command, args []string) error {
-	fmt.Println("==> Checking checksums")
-	fmt.Println("    No checksum baseline found.")
-	fmt.Println("    Run: ./machete verify --init")
-	return nil
-}
-
-// --- audit ---
-
-var auditDir string
-var auditSince string
-var auditExport string
-
-func runAudit(cmd *cobra.Command, args []string) error {
-	fmt.Println("==> Running audit")
-	fmt.Println("    No audit baseline found.")
-	fmt.Println("    Run: ./machete audit --init")
-	return nil
+func runUnsupported(cmd *cobra.Command, args []string) error {
+	cmd.SilenceUsage = true
+	return fmt.Errorf("%s is unsupported: use 'machete doctor' to check the managed profile", cmd.Name())
 }
 
 func runInventory(cmd *cobra.Command, args []string) error {
