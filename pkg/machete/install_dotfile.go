@@ -12,62 +12,80 @@ import (
 // InstallDotfile links a home entry to the profile. An existing file or foreign
 // symlink is backed up before replacement. An already-owned link is a no-op.
 func InstallDotfile(dotfilesDir, rel string) (bool, error) {
+	reason, err := ReconcileDotfile(dotfilesDir, rel, true)
+	return reason != "" && err == nil, err
+}
+
+// ReconcileDotfile reports why a managed link needs attention. Only setup
+// enables apply. Inspection uses the same path and ownership checks.
+func ReconcileDotfile(dotfilesDir, rel string, apply bool) (string, error) {
 	homeFile, repoFile, err := checkedDotfilePaths(dotfilesDir, rel)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	source, err := os.Lstat(repoFile)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	if !source.Mode().IsRegular() {
-		return false, fmt.Errorf("expected a regular profile file at %s", repoFile)
+		return "", fmt.Errorf("expected a regular profile file at %s", repoFile)
 	}
 	existing, err := os.Lstat(homeFile)
 	if errors.Is(err, os.ErrNotExist) {
+		if !apply {
+			return "missing", nil
+		}
 		if err := MakeDirs(homeFile); err != nil {
-			return false, err
+			return "", err
 		}
 		err = os.Symlink(repoFile, homeFile)
-		return err == nil, err
+		return "missing", err
 	}
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	if DotfileSymlinkPointsTo(homeFile, repoFile) {
-		return false, nil
+		return "", nil
 	}
 	if !existing.Mode().IsRegular() && existing.Mode()&os.ModeSymlink == 0 {
-		return false, fmt.Errorf("cannot replace %s: expected a regular file or symlink", homeFile)
+		return "", fmt.Errorf("cannot replace %s: expected a regular file or symlink", homeFile)
 	}
 	if os.SameFile(existing, source) {
-		return false, fmt.Errorf("home entry %s already aliases the profile file", homeFile)
+		return "", fmt.Errorf("home entry %s already aliases the profile file", homeFile)
+	}
+
+	reason := "regular file"
+	if existing.Mode()&os.ModeSymlink != 0 {
+		reason = "wrong symlink"
+	}
+	if !apply {
+		return reason, nil
 	}
 
 	// Stage the replacement beside the home entry. If backup or rename fails,
 	// the original stays in place; there is no window with a missing home file.
 	staging, err := os.MkdirTemp(filepath.Dir(homeFile), ".machete-link-*")
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	defer os.Remove(staging)
 	link := filepath.Join(staging, "link")
 	if err := os.Symlink(repoFile, link); err != nil {
-		return false, err
+		return "", err
 	}
 	defer os.Remove(link)
 	backup, err := backupDotfile(homeFile, existing)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	current, err := os.Lstat(homeFile)
 	if err != nil || !os.SameFile(current, existing) {
-		return false, fmt.Errorf("home entry %s changed during setup; backup retained at %s", homeFile, backup)
+		return "", fmt.Errorf("home entry %s changed during setup; backup retained at %s", homeFile, backup)
 	}
 	if err := os.Rename(link, homeFile); err != nil {
-		return false, fmt.Errorf("replace home entry (backup at %s): %w", backup, err)
+		return "", fmt.Errorf("replace home entry (backup at %s): %w", backup, err)
 	}
-	return true, nil
+	return reason, nil
 }
 
 func backupDotfile(path string, existing os.FileInfo) (string, error) {

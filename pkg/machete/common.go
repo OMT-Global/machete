@@ -667,8 +667,11 @@ func BrewfileMerge(repoDir, profileName, output string) error {
 	for _, dir := range ProfileLayerDirs(repoDir, profileName) {
 		bf := filepath.Join(dir, "Brewfile")
 		data, err := os.ReadFile(bf)
-		if err != nil {
+		if os.IsNotExist(err) {
 			continue
+		}
+		if err != nil {
+			return err
 		}
 		scanner := bufio.NewScanner(strings.NewReader(string(data)))
 		for scanner.Scan() {
@@ -680,6 +683,9 @@ func BrewfileMerge(repoDir, profileName, output string) error {
 				seen[line] = true
 				merged = append(merged, line)
 			}
+		}
+		if err := scanner.Err(); err != nil {
+			return fmt.Errorf("read %s: %w", bf, err)
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(output), 0755); err != nil {
