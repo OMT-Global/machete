@@ -12,7 +12,14 @@ import (
 // Run the actual CLI for subprocess assertions. Each invocation gets a fresh
 // process just as it would from the shell, including HOME resolution.
 func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && os.Args[1] == "untrack" {
+	if os.Getenv("MACHETE_TEST_MAC_SETUP") == "1" {
+		if err := runMacSetup(projectDir(), os.Getenv("MACHETE_TEST_PROFILE")); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	if os.Getenv("MACHETE_TEST_CLI") == "1" {
 		main()
 		os.Exit(0)
 	}
@@ -20,7 +27,9 @@ func TestMain(m *testing.M) {
 }
 
 func invokeUntrack() error {
-	output, err := exec.Command(os.Args[0], "untrack", untrackName).CombinedOutput()
+	cmd := exec.Command(os.Args[0], "untrack", untrackName)
+	cmd.Env = append(os.Environ(), "MACHETE_TEST_CLI=1")
+	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%w: %s", err, output)
 	}

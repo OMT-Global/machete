@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -81,11 +82,15 @@ Usage:
 		Args:  cobra.MinimumNArgs(1),
 		RunE:  runUntrack,
 	})
-	rootCmd.AddCommand(&cobra.Command{
+	uninstallCmd := &cobra.Command{
 		Use:   "uninstall [flags]",
-		Short: "Teardown machete-managed symlinks",
+		Short: "Restore files displaced by managed dotfile links",
+		Args:  cobra.NoArgs,
 		RunE:  runUninstall,
-	})
+	}
+	uninstallCmd.Flags().Bool("dotfiles", false, "select managed dotfiles (the default)")
+	uninstallCmd.Flags().BoolVar(&uninstallApply, "apply", false, "apply the displayed dotfile teardown")
+	rootCmd.AddCommand(uninstallCmd)
 	rootCmd.AddCommand(&cobra.Command{
 		Use:   "services",
 		Short: "Start Homebrew services from saved state",
@@ -170,7 +175,10 @@ func runSetup(cmd *cobra.Command, args []string) error {
 	if runtime.GOOS == "linux" {
 		return runLinuxSetup(repoDir, profile)
 	}
+	return runMacSetup(repoDir, profile)
+}
 
+func runMacSetup(repoDir, profile string) error {
 	fmt.Println("==> Creating rollback snapshot")
 	if tag, err := machete.CreateSnapshotTag(repoDir, "setup"); err == nil && tag != "" {
 		fmt.Printf("     - %s\n", tag)
@@ -239,15 +247,18 @@ func runSetup(cmd *cobra.Command, args []string) error {
 	}
 
 	fmt.Println("==> Symlinking dotfiles")
-	dotfilesDir := machete.DotfilesDir(repoDir, profile)
-	if files, err := machete.DotfilesList(dotfilesDir); err == nil && len(files) > 0 {
-		for _, f := range files {
-			rel := strings.TrimPrefix(f, dotfilesDir+"/")
-			fmt.Printf("     - Linking %s\n", rel)
-			machete.SymlinkRepoToHome(dotfilesDir, rel)
+	dotfiles, err := resolvedDotfiles(repoDir, profile)
+	if err != nil {
+		return err
+	}
+	for _, file := range dotfiles {
+		changed, err := machete.InstallDotfile(file.dir, file.rel)
+		if err != nil {
+			return fmt.Errorf("install dotfile %s: %w", file.rel, err)
 		}
-	} else {
-		fmt.Println("    No dotfiles/ directory found; skipping symlinks.")
+		if changed {
+			fmt.Printf("     - Linked %s\n", file.rel)
+		}
 	}
 
 	fmt.Println("==> Restoring Homebrew services")
@@ -271,9 +282,40 @@ func runSetup(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+// Resolve overrides before making changes so reapplying a layered profile
+// never alternates a home link between the base and profile copies.
+type profileDotfile struct {
+	dir string
+	rel string
+}
+
+func resolvedDotfiles(repoDir, profile string) ([]profileDotfile, error) {
+	entries := make(map[string]profileDotfile)
+	for _, layer := range machete.ProfileLayerDirs(repoDir, profile) {
+		dir := filepath.Join(layer, "dotfiles")
+		files, err := machete.DotfilesList(dir)
+		if err != nil {
+			return nil, fmt.Errorf("list dotfiles in %s: %w", dir, err)
+		}
+		for _, path := range files {
+			rel, err := filepath.Rel(dir, path)
+			if err != nil {
+				return nil, err
+			}
+			entries[rel] = profileDotfile{dir: dir, rel: rel}
+		}
+	}
+	files := make([]profileDotfile, 0, len(entries))
+	for _, file := range entries {
+		files = append(files, file)
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].rel < files[j].rel })
+	return files, nil
+}
+
 func runPlan(cmd *cobra.Command, args []string) error {
 	repoDir := projectDir()
-	profile, err := resolveProfile()
+	profile, err := machete.LookupProfile(repoDir, profileFlag)
 	if err != nil {
 		return err
 	}
@@ -309,10 +351,11 @@ func runPlan(cmd *cobra.Command, args []string) error {
 		fmt.Println("     [-] No Mise manifest to reconcile")
 	}
 
-	dotfilesDir := machete.DotfilesDir(repoDir, profile)
-	if dotfiles, err := machete.DotfilesList(dotfilesDir); err == nil {
-		fmt.Printf("     [will] Link %d managed dotfile(s)\n", len(dotfiles))
+	dotfiles, err := resolvedDotfiles(repoDir, profile)
+	if err != nil {
+		return err
 	}
+	fmt.Printf("     [will] Reconcile %d managed dotfile(s)\n", len(dotfiles))
 	if machete.FileExists(machete.BrewServicesFile(repoDir, profile)) {
 		fmt.Println("     [will] Restore saved Homebrew services")
 	}
@@ -502,31 +545,8 @@ func runSnapshot(cmd *cobra.Command, args []string) error {
 	}
 
 	fmt.Println("==> Copying dotfiles")
-	dotfilesDir := machete.DotfilesDir(repoDir, profile)
-	os.MkdirAll(dotfilesDir, 0755)
-	if files, err := machete.DotfilesList(dotfilesDir); err == nil && len(files) > 0 {
-		for _, f := range files {
-			rel := strings.TrimPrefix(f, dotfilesDir+"/")
-			src := machete.DotfileHomePath(rel)
-			if machete.FileExists(src) {
-				data, _ := os.ReadFile(src)
-				os.WriteFile(f, data, 0644)
-				fmt.Printf("     - %s\n", rel)
-			} else {
-				fmt.Printf("     - %s (missing from home; kept repo copy)\n", rel)
-			}
-		}
-	} else {
-		for _, defaultFile := range machete.DotfilesDefaultPaths() {
-			src := machete.DotfileHomePath(defaultFile)
-			if machete.FileExists(src) {
-				data, _ := os.ReadFile(src)
-				dst := filepath.Join(dotfilesDir, defaultFile)
-				os.MkdirAll(filepath.Dir(dst), 0755)
-				os.WriteFile(dst, data, 0644)
-				fmt.Printf("     - %s\n", defaultFile)
-			}
-		}
+	if err := machete.SnapshotDotfiles(machete.DotfilesDir(repoDir, profile)); err != nil {
+		return fmt.Errorf("snapshot dotfiles: %w", err)
 	}
 
 	fmt.Println("==> Ensuring defaults/macos-defaults.sh exists")
@@ -643,8 +663,11 @@ cd "%s"
 
 func runTrack(cmd *cobra.Command, args []string) error {
 	repoDir := projectDir()
-	dotfilesDir := machete.DotfilesDir(repoDir, "default")
-	os.MkdirAll(dotfilesDir, 0755)
+	profile, err := resolveProfile()
+	if err != nil {
+		return err
+	}
+	dotfilesDir := machete.DotfilesDir(repoDir, profile)
 
 	for _, p := range args {
 		rel, err := machete.NormalizeDotfilePath(p)
@@ -656,15 +679,9 @@ func runTrack(cmd *cobra.Command, args []string) error {
 			reason := machete.PortableReason(rel)
 			return fmt.Errorf("Refusing to track %s: %s.", rel, reason)
 		}
-		src := machete.DotfileHomePath(rel)
-		if !machete.FileExists(src) {
-			return fmt.Errorf("Cannot track %s: %s does not exist", rel, src)
+		if err := machete.TrackDotfile(dotfilesDir, rel); err != nil {
+			return fmt.Errorf("cannot track %s: %w", rel, err)
 		}
-		if !machete.IsRegularFile(src) {
-			return fmt.Errorf("Cannot track %s: only files are supported", rel)
-		}
-		machete.CopyHomeToRepo(dotfilesDir, rel)
-		machete.SymlinkRepoToHome(dotfilesDir, rel)
 		fmt.Printf("Tracked %s\n", rel)
 	}
 	return nil
@@ -674,7 +691,11 @@ func runTrack(cmd *cobra.Command, args []string) error {
 
 func runUntrack(cmd *cobra.Command, args []string) error {
 	repoDir := projectDir()
-	dotfilesDir := machete.DotfilesDir(repoDir, "default")
+	profile, err := resolveProfile()
+	if err != nil {
+		return err
+	}
+	dotfilesDir := machete.DotfilesDir(repoDir, profile)
 
 	for _, p := range args {
 		rel, err := machete.NormalizeDotfilePath(p)
@@ -696,7 +717,11 @@ var uninstallApply bool
 
 func runUninstall(cmd *cobra.Command, args []string) error {
 	repoDir := projectDir()
-	profile, err := resolveProfile()
+	selectProfile := machete.LookupProfile
+	if uninstallApply {
+		selectProfile = machete.ResolveProfile
+	}
+	profile, err := selectProfile(repoDir, profileFlag)
 	if err != nil {
 		return err
 	}
@@ -706,27 +731,16 @@ func runUninstall(cmd *cobra.Command, args []string) error {
 	}
 
 	fmt.Println("==> Dotfiles")
-	dotfilesDir := machete.DotfilesDir(repoDir, profile)
-	applied := false
-
-	if dotfiles, err := machete.DotfilesList(dotfilesDir); err == nil && len(dotfiles) > 0 {
-		for _, f := range dotfiles {
-			rel := strings.TrimPrefix(f, dotfilesDir+"/")
-			dst := machete.DotfileHomePath(rel)
-			fmt.Printf("     [WILL] Remove managed symlink %s\n", rel)
-			if uninstallApply {
-				os.Remove(dst)
-				applied = true
-			}
-		}
-	} else {
-		fmt.Println("    No tracked dotfiles found.")
+	dotfiles, err := resolvedDotfiles(repoDir, profile)
+	if err != nil {
+		return err
 	}
-
-	if applied {
-		fmt.Println("Uninstall complete.")
-	} else {
-		fmt.Println("No changes queued.")
+	for _, file := range dotfiles {
+		status, err := machete.UninstallDotfile(file.dir, file.rel, uninstallApply)
+		if err != nil {
+			return fmt.Errorf("uninstall dotfile %s: %w", file.rel, err)
+		}
+		fmt.Println(status)
 	}
 	return nil
 }
