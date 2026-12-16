@@ -12,6 +12,13 @@ import (
 // Run the actual CLI for subprocess assertions. Each invocation gets a fresh
 // process just as it would from the shell, including HOME resolution.
 func TestMain(m *testing.M) {
+	if os.Getenv("MACHETE_TEST_MAC_PLAN") == "1" {
+		if err := runMacPlan(projectDir(), os.Getenv("MACHETE_TEST_PROFILE")); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	if os.Getenv("MACHETE_TEST_MAC_SETUP") == "1" {
 		if err := runMacSetup(projectDir(), os.Getenv("MACHETE_TEST_PROFILE")); err != nil {
 			fmt.Fprintln(os.Stderr, err)

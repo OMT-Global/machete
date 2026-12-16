@@ -158,6 +158,28 @@ func EditorExtensionsFile(repoDir, name string) string {
 	return filepath.Join(PackagesDir(repoDir, name), "vscode-extensions.txt")
 }
 
+// ResolveProfileLayers distinguishes an optional absent base from a broken
+// or unreadable layer. Inspection and apply must not silently skip the latter.
+func ResolveProfileLayers(repoDir, name string) ([]string, error) {
+	base := BaseProfileRoot(repoDir)
+	if _, err := os.Lstat(base); os.IsNotExist(err) && name != MACHETE_BASE_PROFILE {
+		return []string{ProfileRoot(repoDir, name)}, nil
+	} else if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(base)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("expected a profile directory at %s", base)
+	}
+	if name == MACHETE_BASE_PROFILE {
+		return []string{base}, nil
+	}
+	return []string{base, ProfileRoot(repoDir, name)}, nil
+}
+
 // ProfileLayerDirs returns all profile layer directories, base first.
 func ProfileLayerDirs(repoDir, name string) []string {
 	base := BaseProfileRoot(repoDir)
@@ -664,11 +686,21 @@ func BrewServicesSnapshot(servicesFile string) error {
 func BrewfileMerge(repoDir, profileName, output string) error {
 	seen := make(map[string]bool)
 	var merged []string
-	for _, dir := range ProfileLayerDirs(repoDir, profileName) {
+	layers, err := ResolveProfileLayers(repoDir, profileName)
+	if err != nil {
+		return err
+	}
+	for _, dir := range layers {
 		bf := filepath.Join(dir, "Brewfile")
 		data, err := os.ReadFile(bf)
+		if os.IsNotExist(err) {
+			// A present Brewfile with a missing target is an inspection failure.
+			if _, linkErr := os.Lstat(bf); os.IsNotExist(linkErr) {
+				continue
+			}
+		}
 		if err != nil {
-			continue
+			return err
 		}
 		scanner := bufio.NewScanner(strings.NewReader(string(data)))
 		for scanner.Scan() {
@@ -680,6 +712,9 @@ func BrewfileMerge(repoDir, profileName, output string) error {
 				seen[line] = true
 				merged = append(merged, line)
 			}
+		}
+		if err := scanner.Err(); err != nil {
+			return fmt.Errorf("read %s: %w", bf, err)
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(output), 0755); err != nil {
