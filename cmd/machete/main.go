@@ -17,6 +17,9 @@ import (
 
 var profileFlag string
 
+// Release builds set this to the exact tag and commit via -ldflags -X.
+var buildVersion = "dev"
+
 func projectDir() string {
 	if d, ok := os.LookupEnv("MACHETE_REPO_DIR"); ok {
 		return d
@@ -34,8 +37,9 @@ func resolveProfile() (string, error) {
 
 func main() {
 	rootCmd := &cobra.Command{
-		Use:   "machete",
-		Short: "Swiss army knife for macOS setup and maintenance",
+		Use:     "machete",
+		Version: buildVersion,
+		Short:   "Swiss army knife for macOS setup and maintenance",
 		Long: `machete is a swiss army knife for macOS setup and maintenance.
 
 It snapshots your current Mac into Git, restores it on a new machine in one
@@ -342,7 +346,7 @@ func runLinuxPlan(repoDir, profile string) error {
 	} else if present {
 		fmt.Printf("     [will] Enable %d systemd service(s)\n", len(entries))
 	}
-	fmt.Printf("\nNo changes were made. Run './machete setup --yes --profile %s' as root to apply this plan.\n", profile)
+	fmt.Printf("\nNo changes were made. To apply this plan, use the same executable as root with the same working directory and MACHETE_REPO_DIR setting. Arguments: setup --yes --profile %s\n", profile)
 	return nil
 }
 
