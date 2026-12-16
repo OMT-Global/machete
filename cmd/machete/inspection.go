@@ -29,6 +29,22 @@ func (c *profileCheck) change(item, detail string) {
 }
 
 func (c *profileCheck) managed(repo, profile, brew string, paths ...string) error {
+	files, err := resolvedDotfiles(repo, profile)
+	if err != nil {
+		return err
+	}
+	// Exact overrides have already been merged. A file cannot also be
+	// a directory for another layer, even when both are missing at home.
+	tracked := make(map[string]bool, len(files))
+	for _, file := range files {
+		for parent := filepath.Dir(file.rel); parent != "."; parent = filepath.Dir(parent) {
+			if tracked[parent] {
+				return fmt.Errorf("dotfile conflict: %q is both a file and a parent of %q", parent, file.rel)
+			}
+		}
+		// resolvedDotfiles sorts relative paths, so parents precede children.
+		tracked[file.rel] = true
+	}
 	if len(paths) == 0 {
 		if err := c.homebrew(repo, profile, brew); err != nil {
 			return err
@@ -36,10 +52,6 @@ func (c *profileCheck) managed(repo, profile, brew string, paths ...string) erro
 		if err := c.mise(repo, profile, nil); err != nil {
 			return err
 		}
-	}
-	files, err := resolvedDotfiles(repo, profile)
-	if err != nil {
-		return err
 	}
 	selected := make(map[string]bool)
 	for _, path := range paths {
@@ -124,7 +136,10 @@ func (c *profileCheck) mise(repo, profile string, bootstrap func() (string, erro
 	config := machete.MiseConfigPath(repo, profile)
 	info, err := os.Stat(config)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		// Only an absent manifest is optional, not a dangling symlink.
+		if _, linkErr := os.Lstat(config); errors.Is(linkErr, os.ErrNotExist) {
+			return nil
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("inspect %s: %w", config, err)

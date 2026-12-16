@@ -231,3 +231,27 @@ func TestUnreadableLayerDoesNotLookClean(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+func TestManifestLinks(t *testing.T) {
+	for _, name := range []string{"mise.toml", "Brewfile"} {
+		for _, command := range []string{"plan", "doctor", "diff"} {
+			t.Run(name+"/"+command, func(t *testing.T) {
+				f := newLifecycleFixture(t)
+				writeFixtureFile(t, filepath.Join(os.Getenv("PATH"), "mise"), "#!/bin/sh\necho '{}'\n", 0700)
+				inspectCLI(t, "default", 0, command)
+				link := filepath.Join(f.repo, name)
+				if err := os.Symlink("manifest", link); err != nil {
+					t.Fatal(err)
+				}
+				t.Run("broken", func(t *testing.T) {
+					out := inspectCLI(t, "default", 1, command)
+					if !strings.Contains(out, name) || strings.Contains(out, "No managed changes") {
+						t.Fatal(out)
+					}
+				})
+				writeFixtureFile(t, filepath.Join(f.repo, "manifest"), "# valid\n", 0600)
+				inspectCLI(t, "default", 0, command)
+			})
+		}
+	}
+}

@@ -262,7 +262,11 @@ type profileDotfile struct {
 
 func resolvedDotfiles(repoDir, profile string) ([]profileDotfile, error) {
 	entries := make(map[string]profileDotfile)
-	for _, layer := range machete.ProfileLayerDirs(repoDir, profile) {
+	layers, err := machete.ResolveProfileLayers(repoDir, profile)
+	if err != nil {
+		return nil, err
+	}
+	for _, layer := range layers {
 		dir := filepath.Join(layer, "dotfiles")
 		files, err := machete.DotfilesList(dir)
 		if err != nil {
@@ -298,22 +302,44 @@ func runPlan(cmd *cobra.Command, args []string) error {
 	return runMacPlan(repoDir, profile)
 }
 
+// A missing optional list is fine, but a broken link or unreadable list is not.
+func readLinuxList(path string) ([]string, bool, error) {
+	if _, err := os.Lstat(path); os.IsNotExist(err) {
+		return nil, false, nil
+	} else if err != nil {
+		return nil, false, err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, false, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, false, fmt.Errorf("expected a regular list file at %s", path)
+	}
+	entries, err := machete.ReadPackageList(path)
+	return entries, true, err
+}
+
 func runLinuxPlan(repoDir, profile string) error {
 	if machete.HasCommand("apt-get") != "" {
 		fmt.Println("     [ok] apt-get is available")
 	} else {
 		fmt.Println("     [!] apt-get is required")
 	}
-	if packages := machete.AptPackagesFile(repoDir, profile); machete.FileExists(packages) {
-		entries, _ := machete.ReadPackageList(packages)
+	packages := machete.AptPackagesFile(repoDir, profile)
+	if entries, present, err := readLinuxList(packages); err != nil {
+		return err
+	} else if present {
 		fmt.Printf("     [will] Reconcile %d apt package(s) from %s\n", len(entries), packages)
 	}
 	var check profileCheck
 	if err := check.mise(repoDir, profile, nil); err != nil {
 		return err
 	}
-	if services := machete.SystemdServicesFile(repoDir, profile); machete.FileExists(services) {
-		entries, _ := machete.ReadPackageList(services)
+	services := machete.SystemdServicesFile(repoDir, profile)
+	if entries, present, err := readLinuxList(services); err != nil {
+		return err
+	} else if present {
 		fmt.Printf("     [will] Enable %d systemd service(s)\n", len(entries))
 	}
 	fmt.Printf("\nNo changes were made. Run './machete setup --yes --profile %s' as root to apply this plan.\n", profile)
@@ -327,35 +353,29 @@ func runLinuxSetup(repoDir, profile string) error {
 	if machete.HasCommand("apt-get") == "" {
 		return fmt.Errorf("apt-get is required for Ubuntu setup")
 	}
-	packagesPath := machete.AptPackagesFile(repoDir, profile)
-	if machete.FileExists(packagesPath) {
-		packages, err := machete.ReadPackageList(packagesPath)
-		if err != nil {
+	packages, _, err := readLinuxList(machete.AptPackagesFile(repoDir, profile))
+	if err != nil {
+		return err
+	}
+	services, _, err := readLinuxList(machete.SystemdServicesFile(repoDir, profile))
+	if err != nil {
+		return err
+	}
+	if len(packages) > 0 {
+		if err := machete.ExecCmd("apt-get", "update"); err != nil {
 			return err
 		}
-		if len(packages) > 0 {
-			if err := machete.ExecCmd("apt-get", "update"); err != nil {
-				return err
-			}
-			if err := machete.ExecCmd("apt-get", append([]string{"install", "--yes"}, packages...)...); err != nil {
-				return err
-			}
+		if err := machete.ExecCmd("apt-get", append([]string{"install", "--yes"}, packages...)...); err != nil {
+			return err
 		}
 	}
 	check := profileCheck{apply: true}
 	if err := check.mise(repoDir, profile, bootstrapLinuxMise); err != nil {
 		return err
 	}
-	servicesPath := machete.SystemdServicesFile(repoDir, profile)
-	if machete.FileExists(servicesPath) {
-		services, err := machete.ReadPackageList(servicesPath)
-		if err != nil {
+	for _, service := range services {
+		if err := machete.ExecCmd("systemctl", "enable", "--now", service); err != nil {
 			return err
-		}
-		for _, service := range services {
-			if err := machete.ExecCmd("systemctl", "enable", "--now", service); err != nil {
-				return err
-			}
 		}
 	}
 	fmt.Println("\n    ==> Ubuntu setup complete.")
