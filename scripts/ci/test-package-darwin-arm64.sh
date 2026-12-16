@@ -41,7 +41,23 @@ done
 git worktree add -q --detach linked v2.0.1
 (cd linked && reject v2.0.1)
 git worktree remove linked
-bash "$script" v2.0.1
+# Check the release environment on the real Git and Go command paths.
+(
+  unset GIT_NO_REPLACE_OBJECTS
+  wrappers=$(mktemp -d)
+  trap 'rm -rf -- "$wrappers"' EXIT
+  cat > "$wrappers/git" <<'CHECK'
+#!/bin/sh
+[ "${GIT_NO_REPLACE_OBJECTS:-}" = 1 ] || { echo "expected original Git objects" >&2; exit 1; }
+# Remove the checker's directory before forwarding to the real command.
+PATH=${PATH#*:}
+export PATH
+exec "${0##*/}" "$@"
+CHECK
+  chmod +x "$wrappers/git"
+  cp "$wrappers/git" "$wrappers/go"
+  PATH="$wrappers:$PATH" bash "$script" v2.0.1
+)
 cd dist
 name=machete-v2.0.1-darwin-arm64
 shasum -a 256 -c "$name.pre-sign.sha256"

@@ -2,6 +2,8 @@
 # Build only. No tag creation, release upload, or floating ref changes.
 set -euo pipefail
 export LC_ALL=C
+# Read the original tagged objects throughout, including Go VCS stamping.
+export GIT_NO_REPLACE_OBJECTS=1
 die() { echo "$*" >&2; exit 1; }
 [[ $# == 1 ]] || die 'usage: package-darwin-arm64.sh vX.Y.Z'
 tag=$1

@@ -171,12 +171,32 @@ Usage:
 var homebrewShellEnv bool
 var setupYes bool
 
+// The default profile lives at the checkout root and has no mandatory
+// manifest. Validate that root before planning or saving a selection.
+func setupRepoDir() (string, error) {
+	repo := projectDir()
+	if repo == "" {
+		return "", fmt.Errorf("set MACHETE_REPO_DIR to an existing directory or unset it to use the working directory")
+	}
+	info, err := os.Stat(repo)
+	if err != nil {
+		return "", fmt.Errorf("check profile checkout (MACHETE_REPO_DIR): %w", err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("expected a profile checkout directory at %q (MACHETE_REPO_DIR)", repo)
+	}
+	return repo, nil
+}
+
 func runSetup(cmd *cobra.Command, args []string) error {
 	if !setupYes {
 		return fmt.Errorf("setup changes this machine; run './machete plan' first, then './machete setup --yes'")
 	}
-	repoDir := projectDir()
-	profile, err := resolveProfile()
+	repoDir, err := setupRepoDir()
+	if err != nil {
+		return err
+	}
+	profile, err := machete.ResolveProfile(repoDir, profileFlag)
 	if err != nil {
 		return err
 	}
@@ -293,7 +313,10 @@ func resolvedDotfiles(repoDir, profile string) ([]profileDotfile, error) {
 }
 
 func runPlan(cmd *cobra.Command, args []string) error {
-	repoDir := projectDir()
+	repoDir, err := setupRepoDir()
+	if err != nil {
+		return err
+	}
 	profile, err := machete.LookupProfile(repoDir, profileFlag)
 	if err != nil {
 		return err
