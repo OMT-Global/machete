@@ -261,6 +261,6 @@ func runMacPlan(repo, profile string) error {
 	if machete.FileExists(machete.DefaultsScriptPath(repo, profile)) {
 		fmt.Println("     [will] Apply managed macOS defaults")
 	}
-	fmt.Printf("\nNo changes were made. Run './machete setup --yes --profile %s' to apply this plan.\n", profile)
+	fmt.Printf("\nNo changes were made. To apply this plan, use the same executable with the same working directory and MACHETE_REPO_DIR setting. Arguments: setup --yes --profile %s\n", profile)
 	return nil
 }

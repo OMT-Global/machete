@@ -36,6 +36,76 @@ command does before pointing it at a machine you care about.
 
 ## 🛠️ Install
 
+### Apple Silicon: plan with a separate profile (no Go required)
+
+Use only a release that includes the exact-tag arm64 binary and its matching
+SHA-256 file described below. **v1.0.0 predates this procedure and lacks
+`plan`.** From the [release page](https://github.com/OMT-Global/machete/releases),
+choose a specific stable tag. Verify the full commit ID for that tag against
+the publisher's release record. Download both files into a new empty directory
+and open Terminal there. Replace the example values with the actual tag,
+commit, and absolute path to your existing trusted private profile checkout.
+Keep that checkout separate from Machete's public source.
+
+```bash
+(
+  set -eu
+  tag=vX.Y.Z
+  commit=REPLACE_WITH_FULL_COMMIT_ID
+  profile_repo="/absolute/path/to/private profile"
+  name="machete-$tag-darwin-arm64"
+  test "$(uname -m)" = arm64
+  test -d "$profile_repo/profiles/sample"
+  test "$(shasum -a 256 "$name")" = "$(cat "$name.sha256")"
+  chmod u+x "$name"
+  bin="$PWD/$name"
+  cd "$(mktemp -d)"
+  export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+  if command -v go >/dev/null; then exit 1; fi
+  test "$("$bin" --version)" = "machete version $tag+$commit"
+  MACHETE_REPO_DIR="$profile_repo" "$bin" plan --profile sample
+)
+```
+
+Use a native Apple Silicon terminal and a profile named `sample` (or replace
+both occurrences). Use macOS system utilities for this check. Stop on any
+failure or macOS trust warning; do not bypass Gatekeeper. The checksum detects
+corruption, not an untrusted publisher. The restricted PATH can make installed
+tools appear missing. Confirm the plan names the chosen profile and expected
+changes, and check that neither the checkout nor the active profile changed.
+Record the OS version, architecture, prompts, and result. Do not run setup
+as part of this test.
+
+Maintainers: from a pristine primary checkout (not a linked worktree) of
+the exact stable tag, with Git, Go
+and `shasum` installed, run `bash scripts/ci/package-darwin-arm64.sh vX.Y.Z`.
+Keep caches and temporary files outside the checkout. The script checks Go's
+embedded revision and clean status and produces two files in `dist/`.
+It does not publish. The `.pre-sign.sha256` file checks only the build
+output. **Never upload it as the release checksum.**
+
+On an authorized Mac, verify the preliminary checksum before signing. Use
+the approved Developer ID Application identity, hardened runtime and secure
+timestamp. Submit the signed executable in a ZIP for Apple notarization and
+require an accepted result. Verify the final executable's signature, expected
+publisher and Gatekeeper assessment. Stop if signing, notarization or trust
+checks are unavailable or fail. Only then, in the final artifact directory,
+generate the public checksum over the exact bytes that will be served:
+
+```bash
+name="machete-$tag-darwin-arm64"
+shasum -a 256 "$name" > "$name.sha256"
+shasum -a 256 -c "$name.sha256"
+```
+
+Use a restricted staging download to repeat the browser-download walkthrough
+above on Apple Silicon with quarantine intact. Require the exact version, a
+successful plan and no trust warning. Publish the unchanged signed executable
+and final `.sha256` together through the authorized release process and repeat
+the check from the public release.
+
+### Build from source
+
 You need [Go](https://go.dev/dl/) 1.21+ to build from source.
 
 ```bash

@@ -17,6 +17,9 @@ import (
 
 var profileFlag string
 
+// Release builds set this to the exact tag and commit via -ldflags -X.
+var buildVersion = "dev"
+
 func projectDir() string {
 	if d, ok := os.LookupEnv("MACHETE_REPO_DIR"); ok {
 		return d
@@ -34,8 +37,9 @@ func resolveProfile() (string, error) {
 
 func main() {
 	rootCmd := &cobra.Command{
-		Use:   "machete",
-		Short: "Swiss army knife for macOS setup and maintenance",
+		Use:     "machete",
+		Version: buildVersion,
+		Short:   "Swiss army knife for macOS setup and maintenance",
 		Long: `machete is a swiss army knife for macOS setup and maintenance.
 
 It snapshots your current Mac into Git, restores it on a new machine in one
@@ -167,12 +171,32 @@ Usage:
 var homebrewShellEnv bool
 var setupYes bool
 
+// The default profile lives at the checkout root and has no mandatory
+// manifest. Validate that root before planning or saving a selection.
+func setupRepoDir() (string, error) {
+	repo := projectDir()
+	if repo == "" {
+		return "", fmt.Errorf("set MACHETE_REPO_DIR to an existing directory or unset it to use the working directory")
+	}
+	info, err := os.Stat(repo)
+	if err != nil {
+		return "", fmt.Errorf("check profile checkout (MACHETE_REPO_DIR): %w", err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("expected a profile checkout directory at %q (MACHETE_REPO_DIR)", repo)
+	}
+	return repo, nil
+}
+
 func runSetup(cmd *cobra.Command, args []string) error {
 	if !setupYes {
 		return fmt.Errorf("setup changes this machine; run './machete plan' first, then './machete setup --yes'")
 	}
-	repoDir := projectDir()
-	profile, err := resolveProfile()
+	repoDir, err := setupRepoDir()
+	if err != nil {
+		return err
+	}
+	profile, err := machete.ResolveProfile(repoDir, profileFlag)
 	if err != nil {
 		return err
 	}
@@ -289,7 +313,10 @@ func resolvedDotfiles(repoDir, profile string) ([]profileDotfile, error) {
 }
 
 func runPlan(cmd *cobra.Command, args []string) error {
-	repoDir := projectDir()
+	repoDir, err := setupRepoDir()
+	if err != nil {
+		return err
+	}
 	profile, err := machete.LookupProfile(repoDir, profileFlag)
 	if err != nil {
 		return err
@@ -342,7 +369,7 @@ func runLinuxPlan(repoDir, profile string) error {
 	} else if present {
 		fmt.Printf("     [will] Enable %d systemd service(s)\n", len(entries))
 	}
-	fmt.Printf("\nNo changes were made. Run './machete setup --yes --profile %s' as root to apply this plan.\n", profile)
+	fmt.Printf("\nNo changes were made. To apply this plan, use the same executable as root with the same working directory and MACHETE_REPO_DIR setting. Arguments: setup --yes --profile %s\n", profile)
 	return nil
 }
 
