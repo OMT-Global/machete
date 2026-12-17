@@ -108,9 +108,12 @@ func (c *profileCheck) homebrew(repo, profile, brew string) error {
 		}
 		return nil
 	}
-	cmd := exec.Command(brew, "bundle", "check", "--file="+file, "--no-upgrade", "--verbose")
-	cmd.Env = append(os.Environ(), "HOMEBREW_NO_AUTO_UPDATE=1")
-	out, err := cmd.CombinedOutput()
+	checkBundle := func() ([]byte, error) {
+		cmd := exec.Command(brew, "bundle", "check", "--file="+file, "--no-upgrade", "--verbose")
+		cmd.Env = append(os.Environ(), "HOMEBREW_NO_AUTO_UPDATE=1")
+		return cmd.CombinedOutput()
+	}
+	out, err := checkBundle()
 	if err == nil {
 		return nil
 	}
@@ -127,6 +130,9 @@ func (c *profileCheck) homebrew(repo, profile, brew string) error {
 	if c.apply {
 		if out, err := machete.CombinedOutput(brew, "bundle", "install", "--file="+file, "--no-upgrade"); err != nil {
 			return fmt.Errorf("install Brewfile for %q: %w: %s", profile, err, out)
+		}
+		if out, err := checkBundle(); err != nil {
+			return fmt.Errorf("verify Brewfile for %q after install: %w: %s", profile, err, strings.TrimSpace(string(out)))
 		}
 	}
 	return nil
@@ -161,47 +167,59 @@ func (c *profileCheck) mise(repo, profile string, bootstrap func() (string, erro
 			return fmt.Errorf("bootstrap mise for %s: %w", config, err)
 		}
 	}
-	cmd := exec.Command(bin, "ls", "--project", "--missing", "--json", "--cd", filepath.Dir(config))
-	cmd.Env = append(os.Environ(), "MISE_OFFLINE=1", "MISE_AUTO_INSTALL=0")
-	out, err := cmd.Output()
-	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			return fmt.Errorf("mise ls: %w: %s", err, strings.TrimSpace(string(exit.Stderr)))
-		}
-		return fmt.Errorf("mise ls: %w", err)
+	names, err := missingMiseTools(bin, config)
+	if err != nil || len(names) == 0 {
+		return err
 	}
-	var missing map[string][]struct {
-		Version          string `json:"version"`
-		RequestedVersion string `json:"requested_version"`
-	}
-	if err := json.Unmarshal(out, &missing); err != nil || missing == nil {
-		return errors.New("mise ls returned invalid JSON tool inventory")
-	}
-	if len(missing) == 0 {
-		return nil
-	}
-	names := make([]string, 0, len(missing))
-	for name, versions := range missing {
-		if strings.TrimSpace(name) == "" || strings.HasPrefix(name, "-") || len(versions) == 0 {
-			return errors.New("mise ls returned an invalid missing tool")
-		}
-		for _, version := range versions {
-			if version.Version == "" && version.RequestedVersion == "" {
-				return fmt.Errorf("mise ls returned an invalid version for %q", name)
-			}
-		}
-		names = append(names, name)
-	}
-	sort.Strings(names)
 	c.change("Mise", "missing "+strings.Join(names, ", "))
 	if c.apply {
 		args := append([]string{"install", "--yes", "--cd", filepath.Dir(config), "--"}, names...)
 		if err := machete.ExecCmd(bin, args...); err != nil {
 			return fmt.Errorf("install Mise tools for profile %q: %w", profile, err)
 		}
+		remaining, err := missingMiseTools(bin, config)
+		if err != nil {
+			return fmt.Errorf("verify Mise tools for %q after install: %w", profile, err)
+		}
+		if len(remaining) != 0 {
+			return fmt.Errorf("Mise tools still missing for %q after install: %s", profile, strings.Join(remaining, ", "))
+		}
 	}
 	return nil
+}
+
+func missingMiseTools(bin, config string) ([]string, error) {
+	cmd := exec.Command(bin, "ls", "--project", "--missing", "--json", "--cd", filepath.Dir(config))
+	cmd.Env = append(os.Environ(), "MISE_OFFLINE=1", "MISE_AUTO_INSTALL=0")
+	out, err := cmd.Output()
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return nil, fmt.Errorf("mise ls: %w: %s", err, strings.TrimSpace(string(exit.Stderr)))
+		}
+		return nil, fmt.Errorf("mise ls: %w", err)
+	}
+	var missing map[string][]struct {
+		Version          string `json:"version"`
+		RequestedVersion string `json:"requested_version"`
+	}
+	if err := json.Unmarshal(out, &missing); err != nil || missing == nil {
+		return nil, errors.New("mise ls returned invalid JSON tool inventory")
+	}
+	names := make([]string, 0, len(missing))
+	for name, versions := range missing {
+		if strings.TrimSpace(name) == "" || strings.HasPrefix(name, "-") || len(versions) == 0 {
+			return nil, errors.New("mise ls returned an invalid missing tool")
+		}
+		for _, version := range versions {
+			if version.Version == "" && version.RequestedVersion == "" {
+				return nil, fmt.Errorf("mise ls returned an invalid version for %q", name)
+			}
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names, nil
 }
 
 func runInspection(cmd *cobra.Command, args []string) error {
