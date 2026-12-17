@@ -220,8 +220,7 @@ func runMacSetup(repoDir, profile string) error {
 		if out, err := machete.CombinedOutput("xcode-select", "--install"); err != nil {
 			return fmt.Errorf("request Xcode Command Line Tools: %w: %s", err, out)
 		}
-		fmt.Println("    Xcode Command Line Tools requested. Re-run this command after installation completes.")
-		return nil
+		return fmt.Errorf("setup incomplete: Xcode Command Line Tools requested; re-run setup after installation completes")
 	}
 
 	fmt.Println("==> Ensuring Homebrew is installed")
@@ -256,10 +255,8 @@ func runMacSetup(repoDir, profile string) error {
 
 	fmt.Println("==> Restoring Homebrew services")
 	brewServicesFile := machete.BrewServicesFile(repoDir, profile)
-	if machete.FileExists(brewServicesFile) {
-		machete.BrewServicesRestore(brewServicesFile)
-	} else {
-		fmt.Println("    No defaults/brew-services.txt found; skipping.")
+	if err := machete.BrewServicesRestore(brewServicesFile); err != nil {
+		return fmt.Errorf("restore Homebrew services: %w", err)
 	}
 
 	fmt.Println("==> Applying macOS defaults")
@@ -713,11 +710,7 @@ func runServices(cmd *cobra.Command, args []string) error {
 
 	fmt.Println("==> Restoring Homebrew services")
 	servicesFile := machete.BrewServicesFile(repoDir, profile)
-	if machete.FileExists(servicesFile) {
-		return machete.BrewServicesRestore(servicesFile)
-	}
-	fmt.Println("    No brew-services.txt found; skipping.")
-	return nil
+	return machete.BrewServicesRestore(servicesFile)
 }
 
 // --- history ---

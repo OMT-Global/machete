@@ -630,14 +630,26 @@ func LatestSnapshotTag(repoDir string) (string, error) {
 
 // BrewServicesRestore starts each service from the saved list.
 func BrewServicesRestore(servicesFile string) error {
+	if _, err := os.Lstat(servicesFile); os.IsNotExist(err) {
+		fmt.Println("    No brew-services.txt found; skipping.")
+		return nil
+	} else if err != nil {
+		return err
+	}
+	info, err := os.Stat(servicesFile)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("expected a regular service list at %s", servicesFile)
+	}
 	data, err := os.ReadFile(servicesFile)
 	if err != nil {
-		return nil
+		return err
 	}
 	var services []string
-	scanner := bufio.NewScanner(strings.NewReader(string(data)))
-	for scanner.Scan() {
-		s := strings.TrimSpace(scanner.Text())
+	for _, line := range strings.Split(string(data), "\n") {
+		s := strings.TrimSpace(line)
 		s = strings.TrimLeft(s, "-")
 		s = strings.TrimSpace(s)
 		if s != "" && !strings.HasPrefix(s, "#") {
