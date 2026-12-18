@@ -233,6 +233,9 @@ file, regular file or symlink to a different target needs attention.
   missing dependencies, asks Mise to install only missing tools, and leaves
   correctly linked dotfiles alone. A repeat comparison reports no managed
   changes. Saved services and macOS defaults are separate setup steps.
+- If setup requests Xcode Command Line Tools, it exits 1 because setup is
+  incomplete. Finish the installation in macOS, then rerun the same setup
+  command with the same profile. A request alone does not install the profile.
 - Inspection errors and failed installs exit 1. Fix a failing check before
   retrying. An invalid manifest stops setup.
 
