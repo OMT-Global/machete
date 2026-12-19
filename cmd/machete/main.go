@@ -74,6 +74,7 @@ Usage:
 	scheduleCmd := &cobra.Command{
 		Use:   "schedule [flags]",
 		Short: "Install a daily launchd agent",
+		Args:  cobra.NoArgs,
 		RunE:  runSchedule,
 	}
 	scheduleCmd.Flags().IntVar(&scheduleHour, "hour", 9, "daily hour (0-23)")
@@ -119,6 +120,7 @@ Usage:
 	rootCmd.AddCommand(&cobra.Command{
 		Use:   "update",
 		Short: "Upgrade all Homebrew packages",
+		Args:  cobra.NoArgs,
 		RunE:  runUpdate,
 	})
 	rootCmd.AddCommand(&cobra.Command{
@@ -135,6 +137,7 @@ Usage:
 	rootCmd.AddCommand(&cobra.Command{
 		Use:   "sync",
 		Short: "Pull changes and re-apply setup",
+		Args:  cobra.NoArgs,
 		RunE:  runSync,
 	})
 	rootCmd.AddCommand(&cobra.Command{

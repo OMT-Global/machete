@@ -194,3 +194,60 @@ func TestPlanAndSetupRejectPositionalArguments(t *testing.T) {
 		}
 	}
 }
+
+func TestScheduleSyncAndUpdateRejectPositionalArguments(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"schedule", "sync", "update"} {
+		for _, tc := range []struct {
+			name       string
+			args       []string
+			positional string
+		}{
+			{"profile positional", []string{"work"}, "work"},
+			{"extra with profile", []string{"--profile", "work", "typo"}, "typo"},
+			{"after separator", []string{"--", "work"}, "work"},
+		} {
+			t.Run(command+"/"+tc.name, func(t *testing.T) {
+				home, repo, cwd, emptyPath := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+				writeFixtureFile(t, filepath.Join(repo, "profiles", "work", "packages", "apt.txt"), "one\ntwo\n", 0600)
+				selections := []string{
+					filepath.Join(home, ".machete", "profile"), filepath.Join(repo, ".machete", "profile"),
+				}
+				for _, file := range selections {
+					writeFixtureFile(t, file, "default\n", 0600)
+				}
+				cmd := exec.Command(exe, append([]string{command}, tc.args...)...)
+				cmd.Dir = cwd
+				cmd.Env = []string{
+					"HOME=" + home, "PATH=" + emptyPath, "TMPDIR=" + t.TempDir(),
+					"MACHETE_REPO_DIR=" + repo, "MACHETE_TEST_CLI=1",
+				}
+				out, err := cmd.CombinedOutput()
+				exit, ok := err.(*exec.ExitError)
+				if !ok || exit.ExitCode() != 1 {
+					t.Fatalf("argument rejection: %v: %s", err, out)
+				}
+				want := "unknown command \"" + tc.positional + "\" for \"machete " + command + "\""
+				if !strings.Contains(string(out), want) || strings.Contains(string(out), "==>") {
+					t.Fatalf("expected rejection before dispatch (%q): %s", want, out)
+				}
+				for _, file := range selections {
+					data, err := os.ReadFile(file)
+					if err != nil || string(data) != "default\n" {
+						t.Fatalf("argument rejection changed selection: %q, %v", data, err)
+					}
+				}
+				for _, path := range []string{
+					filepath.Join(home, "Library", "LaunchAgents"), filepath.Join(home, ".machete", "schedule"),
+				} {
+					if _, err := os.Lstat(path); !os.IsNotExist(err) {
+						t.Fatalf("argument rejection created launch artifacts at %s: %v", path, err)
+					}
+				}
+			})
+		}
+	}
+}
