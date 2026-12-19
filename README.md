@@ -76,6 +76,19 @@ changes, and check that neither the checkout nor the active profile changed.
 Record the OS version, architecture, prompts, and result. Do not run setup
 as part of this test.
 
+For an additional manual smoke check on Linux or macOS, use an already trusted,
+executable binary at an absolute path (not the source-tree wrapper):
+
+```bash
+bash scripts/ci/test-standalone-plan.sh /absolute/path/to/machete-vX.Y.Z-darwin-arm64 vX.Y.Z REPLACE_WITH_FULL_LOWERCASE_COMMIT
+```
+
+This builds and downloads nothing, invokes only `--version` and `plan`, and
+checks synthetic profiles from an unrelated temporary directory with an
+isolated HOME and no Go on PATH. It does not replace independent checksum and
+publisher/trust verification, native staging, or the public Apple Silicon
+walkthrough above; stop on any failure or trust warning.
+
 Maintainers: from a pristine primary checkout (not a linked worktree) of
 the exact stable tag, with Git, Go
 and `shasum` installed, run `bash scripts/ci/package-darwin-arm64.sh vX.Y.Z`.
