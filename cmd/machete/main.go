@@ -855,7 +855,17 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 // --- sync ---
 
 func runSync(cmd *cobra.Command, args []string) error {
-	return syncWithCommands(machete.CreateSnapshotTag, machete.CombinedOutput, machete.ExecCmd)
+	repoDir, err := setupRepoDir()
+	if err != nil {
+		return err
+	}
+	pull := func(name string, args ...string) (string, error) {
+		child := exec.Command(name, args...)
+		child.Dir = repoDir
+		out, err := child.CombinedOutput()
+		return strings.TrimSpace(string(out)), err
+	}
+	return syncWithCommands(machete.CreateSnapshotTag, pull, machete.ExecCmd)
 }
 
 // Keep setup injectable so sync tests cannot apply host configuration.
@@ -864,8 +874,11 @@ func syncWithCommands(
 	output func(string, ...string) (string, error),
 	run func(string, ...string) error,
 ) error {
-	repoDir := projectDir()
-	profile, err := resolveProfile()
+	repoDir, err := setupRepoDir()
+	if err != nil {
+		return err
+	}
+	profile, err := machete.ResolveProfile(repoDir, profileFlag)
 	if err != nil {
 		return err
 	}
