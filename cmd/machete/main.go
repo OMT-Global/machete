@@ -55,6 +55,7 @@ Usage:
 	setupCmd := &cobra.Command{
 		Use:   "setup [flags]",
 		Short: "Bootstrap a new Mac",
+		Args:  cobra.NoArgs,
 		RunE:  runSetup,
 	}
 	setupCmd.Flags().BoolVar(&setupYes, "yes", false, "apply the setup plan without prompting")
@@ -62,6 +63,7 @@ Usage:
 	rootCmd.AddCommand(&cobra.Command{
 		Use:   "plan",
 		Short: "Show the setup plan without changing the machine",
+		Args:  cobra.NoArgs,
 		RunE:  runPlan,
 	})
 	rootCmd.AddCommand(&cobra.Command{
