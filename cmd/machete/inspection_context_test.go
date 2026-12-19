@@ -152,3 +152,88 @@ func TestInspectionValidCheckoutContextsKeepCleanAndDrift(t *testing.T) {
 		}
 	}
 }
+
+func newUninstallCheckoutFixture(t *testing.T) (string, string, string) {
+	t.Helper()
+	cwd, home, emptyPath := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, dir := range []string{cwd, home} {
+		writeFixtureFile(t, filepath.Join(dir, ".machete", "profile"), "default\n", 0600)
+	}
+	writeFixtureFile(t, filepath.Join(cwd, "profiles", "work", "packages", "apt.txt"), "one\n", 0600)
+	writeFixtureFile(t, filepath.Join(cwd, "dotfiles", ".only"), "managed", 0600)
+	if err := os.Symlink(filepath.Join(cwd, "dotfiles", ".only"), filepath.Join(home, ".only")); err != nil {
+		t.Fatal(err)
+	}
+	return cwd, home, emptyPath
+}
+
+func uninstallCheckoutUnchanged(t *testing.T, cwd, home string, before os.FileInfo) {
+	t.Helper()
+	inspectionSelectionsUnchanged(t, home, cwd)
+	source, link := filepath.Join(cwd, "dotfiles", ".only"), filepath.Join(home, ".only")
+	data, err := os.ReadFile(source)
+	if err != nil || string(data) != "managed" {
+		t.Fatalf("uninstall changed cwd source: %q, %v", data, err)
+	}
+	requireManagedLink(t, link, source)
+	after, err := os.Lstat(link)
+	if err != nil || !os.SameFile(before, after) {
+		t.Fatalf("uninstall replaced the managed link: %v", err)
+	}
+	requireBackups(t, link, 0)
+}
+
+func TestUninstallRejectsCheckoutBeforePreviewOrApply(t *testing.T) {
+	for _, mode := range []string{"preview", "apply"} {
+		for _, kind := range []string{"empty", "missing", "file", "dangling"} {
+			for _, profile := range []string{"", "work"} {
+				t.Run(mode+"/"+kind+"/"+profile, func(t *testing.T) {
+					cwd, home, emptyPath := newUninstallCheckoutFixture(t)
+					before, err := os.Lstat(filepath.Join(home, ".only"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					writeFixtureFile(t, filepath.Join(cwd, "file"), "fixture", 0600)
+					if err := os.Symlink("missing", filepath.Join(cwd, "dangling")); err != nil {
+						t.Fatal(err)
+					}
+					repo := kind
+					if kind == "empty" {
+						repo = ""
+					}
+					args := []string{"uninstall", "--dotfiles"}
+					if mode == "apply" {
+						args = append(args, "--apply")
+					}
+					out := inspectionContextCLI(t, cwd, home, emptyPath, &repo, profile, 1, args...)
+					if !strings.Contains(out, "MACHETE_REPO_DIR") {
+						t.Fatalf("missing checkout diagnostic: %s", out)
+					}
+					for _, forbidden := range []string{
+						"Dry run only.", "==> Dotfiles", "Would remove", "Removed managed", "Restored backup", "Skipping ",
+					} {
+						if strings.Contains(out, forbidden) {
+							t.Fatalf("uninstall reached dotfile operations (%q): %s", forbidden, out)
+						}
+					}
+					uninstallCheckoutUnchanged(t, cwd, home, before)
+				})
+			}
+		}
+	}
+}
+
+func TestUninstallPreviewUsesUnsetCheckoutCwd(t *testing.T) {
+	cwd, home, emptyPath := newUninstallCheckoutFixture(t)
+	before, err := os.Lstat(filepath.Join(home, ".only"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := inspectionContextCLI(t, cwd, home, emptyPath, nil, "", 0, "uninstall", "--dotfiles")
+	for _, want := range []string{"Dry run only.", "==> Dotfiles", "Would remove managed symlink .only"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("unset checkout preview omitted %q: %s", want, out)
+		}
+	}
+	uninstallCheckoutUnchanged(t, cwd, home, before)
+}
