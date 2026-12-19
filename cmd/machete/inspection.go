@@ -155,12 +155,12 @@ func (c *profileCheck) mise(repo, profile string, bootstrap func() (string, erro
 	}
 	bin := machete.HasCommand("mise")
 	if bin == "" {
-		c.change("Mise", "mise is missing for "+config)
+		c.change("Mise", "mise is missing on PATH for "+config)
 		if !c.apply {
 			return nil
 		}
 		if bootstrap == nil {
-			return fmt.Errorf("mise is required by %s but was not installed by Homebrew", config)
+			return fmt.Errorf("mise is required by %s but is missing on PATH", config)
 		}
 		bin, err = bootstrap()
 		if err != nil {
@@ -175,7 +175,7 @@ func (c *profileCheck) mise(repo, profile string, bootstrap func() (string, erro
 	if c.apply {
 		args := append([]string{"install", "--yes", "--cd", filepath.Dir(config), "--"}, names...)
 		if err := machete.ExecCmd(bin, args...); err != nil {
-			return fmt.Errorf("install Mise tools for profile %q: %w", profile, err)
+			return fmt.Errorf("install Mise tools for profile %q (attempted: %s): %w", profile, strings.Join(names, ", "), err)
 		}
 		remaining, err := missingMiseTools(bin, config)
 		if err != nil {
