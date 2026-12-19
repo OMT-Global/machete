@@ -190,7 +190,7 @@ func setupRepoDir() (string, error) {
 
 func runSetup(cmd *cobra.Command, args []string) error {
 	if !setupYes {
-		return fmt.Errorf("setup changes this machine; run './machete plan' first, then './machete setup --yes'")
+		return fmt.Errorf("setup changes this machine; use the same executable with the same working directory and MACHETE_REPO_DIR setting; keep the same --profile selection (or leave it omitted). Run plan first; only after reviewing the plan, run setup --yes")
 	}
 	repoDir, err := setupRepoDir()
 	if err != nil {

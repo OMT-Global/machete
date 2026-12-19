@@ -84,3 +84,57 @@ func TestPlanRequiresExistingCheckoutDirectory(t *testing.T) {
 		})
 	}
 }
+
+func TestSetupRefusalOutsideRepositoryPreservesContext(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		name := "omitted profile"
+		if explicit {
+			name = "explicit profile"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newLifecycleFixture(t)
+			repo := filepath.Join(f.repo, "separate profile")
+			writeFixtureFile(t, filepath.Join(repo, "profiles", "sample", "packages", "apt.txt"), "one\n", 0600)
+			selections := []string{
+				filepath.Join(f.home, ".machete", "profile"),
+				filepath.Join(repo, ".machete", "profile"),
+			}
+			for _, file := range selections {
+				writeFixtureFile(t, file, "default\n", 0600)
+			}
+			exe, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"setup"}
+			if explicit {
+				args = append(args, "--profile", "sample")
+			}
+			cmd := exec.Command(exe, args...)
+			cmd.Dir = t.TempDir()
+			cmd.Env = []string{"HOME=" + f.home, "PATH=" + f.home, "MACHETE_REPO_DIR=" + repo, "MACHETE_TEST_CLI=1"}
+			out, err := cmd.CombinedOutput()
+			exit, ok := err.(*exec.ExitError)
+			if !ok || exit.ExitCode() != 1 {
+				t.Fatalf("setup refusal: %v: %s", err, out)
+			}
+			text := string(out)
+			for _, want := range []string{"same executable", "same working directory", "MACHETE_REPO_DIR", "same --profile selection (or leave it omitted)", "Run plan first", "only after reviewing the plan, run setup --yes"} {
+				if !strings.Contains(text, want) {
+					t.Errorf("missing %q in %s", want, text)
+				}
+			}
+			for _, unwanted := range []string{"./machete", "--profile sample", "--profile default"} {
+				if strings.Contains(text, unwanted) {
+					t.Errorf("unexpected context assumption %q in %s", unwanted, text)
+				}
+			}
+			for _, file := range selections {
+				data, err := os.ReadFile(file)
+				if err != nil || string(data) != "default\n" {
+					t.Fatalf("setup refusal changed active profile: %q, %v", data, err)
+				}
+			}
+		})
+	}
+}
