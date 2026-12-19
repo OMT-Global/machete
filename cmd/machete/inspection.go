@@ -223,7 +223,10 @@ func missingMiseTools(bin, config string) ([]string, error) {
 }
 
 func runInspection(cmd *cobra.Command, args []string) error {
-	repo := projectDir()
+	repo, err := setupRepoDir()
+	if err != nil {
+		return err
+	}
 	profile, err := machete.LookupProfile(repo, profileFlag)
 	if err != nil {
 		return err
