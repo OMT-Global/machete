@@ -237,3 +237,92 @@ func TestUninstallPreviewUsesUnsetCheckoutCwd(t *testing.T) {
 	}
 	uninstallCheckoutUnchanged(t, cwd, home, before)
 }
+
+func TestTrackingCheckoutRejectsInvalidRoots(t *testing.T) {
+	for _, command := range []string{"track", "untrack"} {
+		for _, kind := range []string{"empty", "missing", "file", "dangling"} {
+			for _, profile := range []string{"", "work"} {
+				t.Run(command+"/"+kind+"/"+profile, func(t *testing.T) {
+					cwd, home, emptyPath := t.TempDir(), t.TempDir(), t.TempDir()
+					defaultDir := filepath.Join(cwd, "dotfiles")
+					workDir := filepath.Join(cwd, "profiles", "work", "dotfiles")
+					files := map[string]string{
+						filepath.Join(cwd, ".machete", "profile"):  "default\n",
+						filepath.Join(home, ".machete", "profile"): "default\n",
+						filepath.Join(defaultDir, ".keep"):         "default sentinel",
+						filepath.Join(workDir, ".keep"):            "work sentinel",
+						filepath.Join(home, ".untouched"):          "personal sentinel",
+						filepath.Join(cwd, "file"):                 "regular checkout candidate",
+					}
+					probe := filepath.Join(home, ".probe")
+					if command == "track" {
+						files[probe] = "personal probe"
+					} else {
+						files[filepath.Join(defaultDir, ".probe")] = "default managed probe"
+						files[filepath.Join(workDir, ".probe")] = "work managed probe"
+					}
+					for path, contents := range files {
+						writeFixtureFile(t, path, contents, 0600)
+					}
+					target := filepath.Join(defaultDir, ".probe")
+					if profile == "work" {
+						target = filepath.Join(workDir, ".probe")
+					}
+					if command == "untrack" {
+						if err := os.Symlink(target, probe); err != nil {
+							t.Fatal(err)
+						}
+					}
+					before, err := os.Lstat(probe)
+					if err != nil {
+						t.Fatal(err)
+					}
+					dangling := filepath.Join(cwd, "dangling")
+					if err := os.Symlink("missing", dangling); err != nil {
+						t.Fatal(err)
+					}
+					repo := kind
+					if kind == "empty" {
+						repo = ""
+					}
+					out := inspectionContextCLI(t, cwd, home, emptyPath, &repo, profile, 1, command, ".probe")
+					if !strings.Contains(out, "MACHETE_REPO_DIR") {
+						t.Fatalf("missing checkout diagnostic: %s", out)
+					}
+					for _, forbidden := range []string{"Tracked ", "Untracked ", "cannot track", "cannot untrack", "Invalid dotfile path:"} {
+						if strings.Contains(out, forbidden) {
+							t.Fatalf("tracking reached an operation (%q): %s", forbidden, out)
+						}
+					}
+					inspectionSelectionsUnchanged(t, home, cwd)
+					for path, contents := range files {
+						data, err := os.ReadFile(path)
+						if err != nil || string(data) != contents {
+							t.Fatalf("tracking changed fixture %s: %q, %v", path, data, err)
+						}
+					}
+					after, err := os.Lstat(probe)
+					if err != nil || !os.SameFile(before, after) || before.Mode() != after.Mode() {
+						t.Fatalf("tracking replaced home probe: %v", err)
+					}
+					if command == "untrack" {
+						requireManagedLink(t, probe, target)
+					} else {
+						for _, dir := range []string{defaultDir, workDir} {
+							if _, err := os.Lstat(filepath.Join(dir, ".probe")); !os.IsNotExist(err) {
+								t.Fatalf("track created repository probe: %v", err)
+							}
+						}
+					}
+					requireBackups(t, probe, 0)
+					if _, err := os.Lstat(filepath.Join(cwd, "missing")); !os.IsNotExist(err) {
+						t.Fatalf("tracking created absent checkout: %v", err)
+					}
+					if target, err := os.Readlink(dangling); err != nil || target != "missing" {
+						t.Fatalf("tracking changed dangling checkout: %q, %v", target, err)
+					}
+				})
+			}
+		}
+	}
+}

@@ -643,8 +643,11 @@ cd -- %s
 // --- track ---
 
 func runTrack(cmd *cobra.Command, args []string) error {
-	repoDir := projectDir()
-	profile, err := resolveProfile()
+	repoDir, err := setupRepoDir()
+	if err != nil {
+		return err
+	}
+	profile, err := machete.ResolveProfile(repoDir, profileFlag)
 	if err != nil {
 		return err
 	}
@@ -671,8 +674,11 @@ func runTrack(cmd *cobra.Command, args []string) error {
 // --- untrack ---
 
 func runUntrack(cmd *cobra.Command, args []string) error {
-	repoDir := projectDir()
-	profile, err := resolveProfile()
+	repoDir, err := setupRepoDir()
+	if err != nil {
+		return err
+	}
+	profile, err := machete.ResolveProfile(repoDir, profileFlag)
 	if err != nil {
 		return err
 	}
