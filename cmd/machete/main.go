@@ -911,9 +911,15 @@ func syncWithCommands(
 // --- profile ---
 
 func runProfile(cmd *cobra.Command, args []string) error {
-	repoDir := projectDir()
+	repoDir, err := setupRepoDir()
+	if err != nil {
+		return err
+	}
 
-	if len(args) == 0 {
+	if len(args) == 0 || args[0] == "list" {
+		if len(args) > 1 {
+			return fmt.Errorf("profile list takes no arguments")
+		}
 		fmt.Println("==> Profiles")
 		for _, p := range machete.ListProfiles(repoDir) {
 			fmt.Printf("     %s\n", p)
@@ -926,27 +932,58 @@ func runProfile(cmd *cobra.Command, args []string) error {
 		if len(args) < 2 {
 			return fmt.Errorf("profile create requires a name")
 		}
+		if len(args) > 2 {
+			return fmt.Errorf("profile create requires exactly one name")
+		}
 		name := args[1]
 		if err := machete.ProfileValidName(name); err != nil {
 			return err
 		}
 		profileRoot := machete.ProfileRoot(repoDir, name)
-		os.MkdirAll(filepath.Join(profileRoot, "dotfiles"), 0755)
-		os.MkdirAll(filepath.Join(profileRoot, "defaults"), 0755)
-		os.MkdirAll(filepath.Join(profileRoot, "packages"), 0755)
-		brewfile := filepath.Join(profileRoot, "Brewfile")
-		if !machete.FileExists(brewfile) {
-			os.WriteFile(brewfile, []byte(""), 0644)
+		for _, dir := range []string{"dotfiles", "defaults", "packages"} {
+			path := filepath.Join(profileRoot, dir)
+			if err := os.MkdirAll(path, 0755); err != nil {
+				return fmt.Errorf("create profile directory %s: %w", path, err)
+			}
+		}
+		if err := createProfileScaffold(filepath.Join(profileRoot, "Brewfile"), "", 0644); err != nil {
+			return err
 		}
 		defaultsScript := filepath.Join(profileRoot, "defaults", "macos-defaults.sh")
-		if !machete.FileExists(defaultsScript) {
-			os.WriteFile(defaultsScript, []byte("#!/usr/bin/env bash\nset -euo pipefail\n\n# Add profile-specific macOS defaults here.\n"), 0755)
+		if err := createProfileScaffold(defaultsScript, "#!/usr/bin/env bash\nset -euo pipefail\n\n# Add profile-specific macOS defaults here.\n", 0755); err != nil {
+			return err
 		}
 		fmt.Printf("Created profile scaffold at %s\n", profileRoot)
 		return nil
 	default:
 		return fmt.Errorf("unknown profile subcommand: %s", args[0])
 	}
+}
+
+// Preserve existing regular scaffold files; never truncate or follow a new link.
+func createProfileScaffold(path, contents string, mode os.FileMode) error {
+	info, err := os.Stat(path)
+	if err == nil {
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("expected a regular profile scaffold at %s", path)
+		}
+		return nil
+	}
+	if !os.IsNotExist(err) {
+		return fmt.Errorf("inspect profile scaffold %s: %w", path, err)
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return fmt.Errorf("create profile scaffold %s: %w", path, err)
+	}
+	if _, err := file.WriteString(contents); err != nil {
+		file.Close()
+		return fmt.Errorf("write profile scaffold %s: %w", path, err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close profile scaffold %s: %w", path, err)
+	}
+	return nil
 }
 
 // --- defaults ---

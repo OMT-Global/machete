@@ -326,3 +326,178 @@ func TestTrackingCheckoutRejectsInvalidRoots(t *testing.T) {
 		}
 	}
 }
+
+func TestProfileCheckoutListCreateAndPreserve(t *testing.T) {
+	for _, context := range []string{"separate", "unset"} {
+		t.Run(context, func(t *testing.T) {
+			cwd, repo, home, emptyPath := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+			checkout := &repo
+			if context == "unset" {
+				repo, checkout = cwd, nil
+			}
+			for _, dir := range []string{repo, home} {
+				writeFixtureFile(t, filepath.Join(dir, ".machete", "profile"), "default\n", 0600)
+			}
+			bare := inspectionContextCLI(t, cwd, home, emptyPath, checkout, "", 0, "profile")
+			listed := inspectionContextCLI(t, cwd, home, emptyPath, checkout, "", 0, "profile", "list")
+			if bare != listed || !strings.Contains(listed, "==> Profiles\n     default\n") {
+				t.Fatalf("list alias differs: bare=%q list=%q", bare, listed)
+			}
+			inspectionContextCLI(t, cwd, home, emptyPath, checkout, "", 0, "profile", "create", "work")
+			root := filepath.Join(repo, "profiles", "work")
+			listed = inspectionContextCLI(t, cwd, home, emptyPath, checkout, "", 0, "profile", "list")
+			bare = inspectionContextCLI(t, cwd, home, emptyPath, checkout, "", 0, "profile")
+			if listed != bare || !strings.Contains(listed, "     work\n") {
+				t.Fatalf("list did not use selected checkout: %q, %q", listed, bare)
+			}
+			for _, dir := range []string{"dotfiles", "defaults", "packages"} {
+				info, err := os.Stat(filepath.Join(root, dir))
+				if err != nil || !info.IsDir() {
+					t.Fatalf("missing scaffold directory %s: %v", dir, err)
+				}
+			}
+			brew, defaults := filepath.Join(root, "Brewfile"), filepath.Join(root, "defaults", "macos-defaults.sh")
+			checkUntrackedContents(t, brew, "")
+			checkUntrackedContents(t, defaults, "#!/usr/bin/env bash\nset -euo pipefail\n\n# Add profile-specific macOS defaults here.\n")
+			for _, file := range []struct {
+				path, contents string
+				mode           os.FileMode
+			}{
+				{brew, "personal Brewfile\n", 0640},
+				{defaults, "#!/bin/sh\n# personal defaults\n", 0700},
+			} {
+				writeFixtureFile(t, file.path, file.contents, file.mode)
+				if err := os.Chmod(file.path, file.mode); err != nil {
+					t.Fatal(err)
+				}
+				before, err := os.Stat(file.path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				inspectionContextCLI(t, cwd, home, emptyPath, checkout, "", 0, "profile", "create", "work")
+				checkUntrackedContents(t, file.path, file.contents)
+				after, err := os.Stat(file.path)
+				if err != nil || !os.SameFile(before, after) || after.Mode().Perm() != file.mode || !after.ModTime().Equal(before.ModTime()) {
+					t.Fatalf("existing scaffold changed: %s: %v", file.path, err)
+				}
+			}
+			checkUntrackedContents(t, brew, "personal Brewfile\n")
+			checkUntrackedContents(t, defaults, "#!/bin/sh\n# personal defaults\n")
+			for _, name := range []string{"default", "base"} {
+				for i := 0; i < 2; i++ {
+					inspectionContextCLI(t, cwd, home, emptyPath, checkout, "", 0, "profile", "create", name)
+				}
+				specialRoot := repo
+				if name == "base" {
+					specialRoot = filepath.Join(repo, "profiles", "base")
+				}
+				checkUntrackedContents(t, filepath.Join(specialRoot, "Brewfile"), "")
+			}
+			if context == "separate" {
+				if entries, err := os.ReadDir(cwd); err != nil || len(entries) != 0 {
+					t.Fatalf("profile command wrote into caller cwd: %v, %v", entries, err)
+				}
+			}
+			inspectionSelectionsUnchanged(t, home, repo)
+		})
+	}
+}
+
+func TestProfileCheckoutInvalidRootsAndArguments(t *testing.T) {
+	for _, kind := range []string{"empty", "missing", "file", "dangling", "valid"} {
+		cases := [][]string{{}, {"list"}, {"create", "work"}}
+		if kind == "valid" {
+			cases = [][]string{{"list", "typo"}, {"create"}, {"create", "work", "typo"}, {"create", "../bad"}, {"create", "."}}
+		}
+		for _, args := range cases {
+			t.Run(kind+"/"+strings.Join(args, " "), func(t *testing.T) {
+				cwd, home, emptyPath := t.TempDir(), t.TempDir(), t.TempDir()
+				for _, dir := range []string{cwd, home} {
+					writeFixtureFile(t, filepath.Join(dir, ".machete", "profile"), "default\n", 0600)
+				}
+				writeFixtureFile(t, filepath.Join(cwd, "file"), "sentinel", 0600)
+				if err := os.Symlink("missing", filepath.Join(cwd, "dangling")); err != nil {
+					t.Fatal(err)
+				}
+				repo := kind
+				if kind == "empty" {
+					repo = ""
+				} else if kind == "valid" {
+					repo = cwd
+				}
+				out := inspectionContextCLI(t, cwd, home, emptyPath, &repo, "", 1, append([]string{"profile"}, args...)...)
+				if kind != "valid" && !strings.Contains(out, "MACHETE_REPO_DIR") {
+					t.Fatalf("missing root diagnostic: %s", out)
+				}
+				if strings.Contains(out, "Created profile scaffold") || strings.Contains(out, "==> Profiles") {
+					t.Fatalf("invalid request reported success: %s", out)
+				}
+				for _, name := range []string{"profiles", "missing", "bad"} {
+					if _, err := os.Lstat(filepath.Join(cwd, name)); !os.IsNotExist(err) {
+						t.Fatalf("invalid request created %s: %v", name, err)
+					}
+				}
+				checkUntrackedContents(t, filepath.Join(cwd, "file"), "sentinel")
+				inspectionSelectionsUnchanged(t, home, cwd)
+			})
+		}
+	}
+}
+
+func TestProfileCheckoutCreationFailures(t *testing.T) {
+	for _, kind := range []string{"profiles", "dotfiles", "defaults", "packages", "brew directory", "script directory", "brew dangling", "script dangling"} {
+		t.Run(kind, func(t *testing.T) {
+			cwd, repo, home, emptyPath := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+			for _, dir := range []string{repo, home} {
+				writeFixtureFile(t, filepath.Join(dir, ".machete", "profile"), "default\n", 0600)
+			}
+			root := filepath.Join(repo, "profiles", "work")
+			obstacle := filepath.Join(root, kind)
+			switch kind {
+			case "profiles":
+				obstacle = filepath.Join(repo, "profiles")
+			case "brew directory", "brew dangling":
+				obstacle = filepath.Join(root, "Brewfile")
+			case "script directory", "script dangling":
+				obstacle = filepath.Join(root, "defaults", "macos-defaults.sh")
+			}
+			if strings.HasSuffix(kind, "directory") {
+				if err := os.MkdirAll(obstacle, 0700); err != nil {
+					t.Fatal(err)
+				}
+			} else if strings.HasSuffix(kind, "dangling") {
+				if err := os.MkdirAll(filepath.Dir(obstacle), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("missing-scaffold", obstacle); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				writeFixtureFile(t, obstacle, "personal obstacle", 0600)
+			}
+			before, err := os.Lstat(obstacle)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := inspectionContextCLI(t, cwd, home, emptyPath, &repo, "", 1, "profile", "create", "work")
+			if strings.Contains(out, "Created profile scaffold") || !strings.Contains(out, "profile") {
+				t.Fatalf("creation failure falsely succeeded: %s", out)
+			}
+			after, err := os.Lstat(obstacle)
+			if err != nil || !os.SameFile(before, after) || before.Mode() != after.Mode() {
+				t.Fatalf("obstacle replaced: %v", err)
+			}
+			if before.Mode().IsRegular() {
+				checkUntrackedContents(t, obstacle, "personal obstacle")
+			} else if before.Mode()&os.ModeSymlink != 0 {
+				if target, err := os.Readlink(obstacle); err != nil || target != "missing-scaffold" {
+					t.Fatalf("scaffold link changed: %q, %v", target, err)
+				}
+				if _, err := os.Lstat(filepath.Join(filepath.Dir(obstacle), "missing-scaffold")); !os.IsNotExist(err) {
+					t.Fatalf("creation followed dangling scaffold link: %v", err)
+				}
+			}
+			inspectionSelectionsUnchanged(t, home, repo)
+		})
+	}
+}
