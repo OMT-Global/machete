@@ -78,3 +78,94 @@ esac
 		}
 	}
 }
+
+func TestMacSetupReportsMiseMissingOnPath(t *testing.T) {
+	f := newLifecycleFixture(t)
+	profile := filepath.Join(f.repo, "profiles", "work")
+	home := filepath.Join(f.home, ".editor")
+	writeFixtureFile(t, filepath.Join(profile, "mise.toml"), "[tools]\nnode = \"24\"\n", 0600)
+	writeFixtureFile(t, filepath.Join(profile, "dotfiles", ".editor"), "managed", 0600)
+	writeFixtureFile(t, home, "personal", 0600)
+	// An executable outside PATH does not establish how it was installed.
+	offPath := filepath.Join(t.TempDir(), "private tools", "mise")
+	writeFixtureFile(t, offPath, "#!/bin/sh\nexit 90\n", 0700)
+	out := runLifecycleCommand(t, "work", false, "setup", "--yes")
+	for _, want := range []string{
+		"mise is missing on PATH for " + filepath.Join(profile, "mise.toml"),
+		"mise is required by " + filepath.Join(profile, "mise.toml") + " but is missing on PATH",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing PATH diagnostic %q: %s", want, out)
+		}
+	}
+	if strings.Contains(out, "not installed by Homebrew") || strings.Contains(out, "Setup complete") {
+		t.Fatal(out)
+	}
+	checkUntrackedContents(t, home, "personal")
+	requireBackups(t, home, 0)
+}
+
+func TestMacSetupReportsAttemptedMiseToolsAndRetriesRemaining(t *testing.T) {
+	f := newLifecycleFixture(t)
+	profile := filepath.Join(f.repo, "profiles", "work")
+	home := filepath.Join(f.home, ".editor")
+	source := filepath.Join(profile, "dotfiles", ".editor")
+	writeFixtureFile(t, source, "managed", 0600)
+	writeFixtureFile(t, home, "personal", 0600)
+	writeFixtureFile(t, filepath.Join(profile, "mise.toml"), "[tools]\npython = \"3.12\"\nnode = \"24\"\n", 0600)
+	writeFixtureFile(t, filepath.Join(os.Getenv("PATH"), "mise"), `#!/bin/sh
+set -eu
+case "$1" in
+ls)
+  [ "$#" = 6 ] && [ "$2" = --project ] && [ "$3" = --missing ] &&
+  [ "$4" = --json ] && [ "$5" = --cd ] && [ "$6" = "$MACHETE_REPO_DIR/profiles/work" ] &&
+  [ "$MISE_OFFLINE" = 1 ] && [ "$MISE_AUTO_INSTALL" = 0 ] || exit 81
+  printf 'ls\n' >> "$HOME/mise.trace"
+  if [ -f "$HOME/python.done" ]; then
+    printf '{}\n'
+  elif [ -f "$HOME/node.done" ]; then
+    printf '{"python":[{"version":"3.12"}]}\n'
+  else
+    printf '{"python":[{"version":"3.12"}],"node":[{"version":"24"}]}\n'
+  fi ;;
+install)
+  [ "$#" -ge 6 ] && [ "$2" = --yes ] && [ "$3" = --cd ] &&
+  [ "$4" = "$MACHETE_REPO_DIR/profiles/work" ] && [ "$5" = -- ] || exit 82
+  shift 5
+  { printf install; for name do printf ' %s' "$name"; done; printf '\n'; } >> "$HOME/mise.trace"
+  if [ ! -f "$HOME/node.done" ]; then
+    [ "$#" = 2 ] && [ "$1" = node ] && [ "$2" = python ] || exit 83
+    : > "$HOME/node.done"
+    exit 8
+  fi
+  [ "$#" = 1 ] && [ "$1" = python ] || exit 84
+  : > "$HOME/python.done" ;;
+*) exit 85 ;;
+esac
+`, 0700)
+	trace := filepath.Join(f.home, "mise.trace")
+	out := runLifecycleCommand(t, "work", false, "setup", "--yes")
+	if !strings.Contains(out, "install Mise tools for profile \"work\" (attempted: node, python): exit status 8") ||
+		strings.Contains(out, "Setup complete") {
+		t.Fatal(out)
+	}
+	checkUntrackedContents(t, trace, "ls\ninstall node python\n")
+	checkUntrackedContents(t, filepath.Join(f.home, "node.done"), "")
+	if _, err := os.Stat(filepath.Join(f.home, "python.done")); !os.IsNotExist(err) {
+		t.Fatalf("silent partial failure unexpectedly satisfied python: %v", err)
+	}
+	checkUntrackedContents(t, home, "personal")
+	requireBackups(t, home, 0)
+	out = runLifecycleCommand(t, "work", true, "setup", "--yes")
+	if !strings.Contains(out, "Setup complete") {
+		t.Fatal(out)
+	}
+	checkUntrackedContents(t, trace, "ls\ninstall node python\nls\ninstall python\nls\n")
+	requireManagedLink(t, home, source)
+	backups := requireBackups(t, home, 1)
+	checkUntrackedContents(t, backups[0], "personal")
+	runLifecycleCommand(t, "work", true, "setup", "--yes")
+	checkUntrackedContents(t, trace, "ls\ninstall node python\nls\ninstall python\nls\nls\n")
+	requireManagedLink(t, home, source)
+	requireBackups(t, home, 1)
+}
