@@ -152,3 +152,123 @@ func TestSyncContextProcess(t *testing.T) {
 		t.Fatalf("fake git arguments: %q, %v", gitArgs, readErr)
 	}
 }
+
+func TestSyncCheckoutPullUsesSelectedDirectory(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"absolute", "relative", "symlink"} {
+		t.Run(kind, func(t *testing.T) {
+			root, home, bin := t.TempDir(), t.TempDir(), t.TempDir()
+			cwd, repo := filepath.Join(root, "caller cwd"), filepath.Join(root, "selected checkout")
+			writeFixtureFile(t, filepath.Join(cwd, ".keep"), "caller sentinel", 0600)
+			writeFixtureFile(t, filepath.Join(repo, "profiles", "work", "packages", "apt.txt"), "one\n", 0600)
+			for _, dir := range []string{repo, home} {
+				writeFixtureFile(t, filepath.Join(dir, ".machete", "profile"), "default\n", 0600)
+			}
+			configured := repo
+			switch kind {
+			case "relative":
+				configured = filepath.Join("..", "selected checkout")
+			case "symlink":
+				configured = filepath.Join(root, "selected link")
+				if err := os.Symlink(repo, configured); err != nil {
+					t.Fatal(err)
+				}
+			}
+			log := filepath.Join(home, "git.calls")
+			writeFixtureFile(t, filepath.Join(bin, "git"), `#!/bin/sh
+set -eu
+{
+  printf 'cwd=%s\n' "$(pwd -P)"
+  printf 'arg=%s\n' "$@"
+  printf 'end\n'
+} >> "$SYNC_CHECKOUT_LOG"
+if [ "$1" = pull ]; then exit 7; fi
+exit 9
+`, 0700)
+			cmd := exec.Command(exe, "sync", "--profile", "work")
+			cmd.Dir = cwd
+			cmd.Env = []string{
+				"HOME=" + home, "PATH=" + bin, "TMPDIR=" + t.TempDir(),
+				"MACHETE_REPO_DIR=" + configured, "MACHETE_TEST_CLI=1", "SYNC_CHECKOUT_LOG=" + log,
+			}
+			out, err := cmd.CombinedOutput()
+			exit, ok := err.(*exec.ExitError)
+			if !ok || exit.ExitCode() != 1 || !strings.Contains(string(out), "git pull failed: exit status 7") ||
+				strings.Contains(string(out), "Re-applying setup") {
+				t.Fatalf("failed pull not preserved: %v: %s", err, out)
+			}
+			physicalCwd, err := filepath.EvalSymlinks(cwd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			physicalRepo, err := filepath.EvalSymlinks(repo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "cwd=" + physicalCwd + "\narg=-C\narg=" + configured +
+				"\narg=rev-parse\narg=--is-inside-work-tree\nend\ncwd=" + physicalRepo +
+				"\narg=pull\narg=--ff-only\nend\n"
+			checkUntrackedContents(t, log, want)
+			checkUntrackedContents(t, filepath.Join(cwd, ".keep"), "caller sentinel")
+			for _, dir := range []string{repo, home} {
+				checkUntrackedContents(t, filepath.Join(dir, ".machete", "profile"), "work\n")
+			}
+		})
+	}
+}
+
+func TestSyncCheckoutInvalidRootsStopBeforeGit(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"empty", "missing", "file", "dangling"} {
+		for _, profile := range []string{"", "work"} {
+			t.Run(kind+"/"+profile, func(t *testing.T) {
+				cwd, home, bin := t.TempDir(), t.TempDir(), t.TempDir()
+				writeFixtureFile(t, filepath.Join(cwd, "profiles", "work", "packages", "apt.txt"), "one\n", 0600)
+				for _, dir := range []string{cwd, home} {
+					writeFixtureFile(t, filepath.Join(dir, ".machete", "profile"), "default\n", 0600)
+				}
+				writeFixtureFile(t, filepath.Join(cwd, "file"), "fixture", 0600)
+				if err := os.Symlink("missing", filepath.Join(cwd, "dangling")); err != nil {
+					t.Fatal(err)
+				}
+				configured := kind
+				if kind == "empty" {
+					configured = ""
+				}
+				log := filepath.Join(home, "git.calls")
+				writeFixtureFile(t, filepath.Join(bin, "git"), "#!/bin/sh\nprintf reached >> \"$SYNC_CHECKOUT_LOG\"\nexit 7\n", 0700)
+				args := []string{"sync"}
+				if profile != "" {
+					args = append(args, "--profile", profile)
+				}
+				cmd := exec.Command(exe, args...)
+				cmd.Dir = cwd
+				cmd.Env = []string{
+					"HOME=" + home, "PATH=" + bin, "TMPDIR=" + t.TempDir(),
+					"MACHETE_REPO_DIR=" + configured, "MACHETE_TEST_CLI=1", "SYNC_CHECKOUT_LOG=" + log,
+				}
+				out, err := cmd.CombinedOutput()
+				exit, ok := err.(*exec.ExitError)
+				if !ok || exit.ExitCode() != 1 || !strings.Contains(string(out), "MACHETE_REPO_DIR") ||
+					strings.Contains(string(out), "==>") {
+					t.Fatalf("invalid checkout was not rejected first: %v: %s", err, out)
+				}
+				if _, err := os.Lstat(log); !os.IsNotExist(err) {
+					t.Fatalf("invalid checkout reached git: %v", err)
+				}
+				for _, dir := range []string{cwd, home} {
+					checkUntrackedContents(t, filepath.Join(dir, ".machete", "profile"), "default\n")
+				}
+				if _, err := os.Lstat(filepath.Join(cwd, "missing")); !os.IsNotExist(err) {
+					t.Fatalf("sync created invalid checkout: %v", err)
+				}
+			})
+		}
+	}
+}
