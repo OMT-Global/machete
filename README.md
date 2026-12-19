@@ -245,8 +245,15 @@ unsupported. Use `doctor` to inspect the managed profile.
 `./machete schedule` installs a per-user `launchd` plist in
 `~/Library/LaunchAgents/` and a small runner script in
 `~/.machete/schedule/<profile>/run.sh`. By default it runs daily at
-`09:00` local time, calling `./machete sync` and then `./machete update`
-for the active profile. Use `--hour` and `--minute` to change the schedule.
+`09:00` local time, calling `sync` and then `update` for the selected profile;
+if `sync` fails, `update` does not run. Use `--hour` (0–23) and `--minute`
+(0–59) to change the schedule, and `--profile` to select a profile.
+The runner records the absolute path of the executable used to create the
+schedule and the checked profile checkout directory. It uses that checkout as
+its working directory and exports it as `MACHETE_REPO_DIR`, independent of the
+agent's inherited environment. Keep the executable in a durable location;
+after moving it or the checkout, rerun `schedule` with the intended executable,
+checkout and profile to replace the saved paths.
 
 To restore a specific snapshot, pass its tag:
 

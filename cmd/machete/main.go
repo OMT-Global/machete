@@ -69,11 +69,14 @@ Usage:
 		Short: "Export current state to the active profile",
 		RunE:  runSnapshot,
 	})
-	rootCmd.AddCommand(&cobra.Command{
+	scheduleCmd := &cobra.Command{
 		Use:   "schedule [flags]",
 		Short: "Install a daily launchd agent",
 		RunE:  runSchedule,
-	})
+	}
+	scheduleCmd.Flags().IntVar(&scheduleHour, "hour", 9, "daily hour (0-23)")
+	scheduleCmd.Flags().IntVar(&scheduleMinute, "minute", 0, "daily minute (0-59)")
+	rootCmd.AddCommand(scheduleCmd)
 	rootCmd.AddCommand(&cobra.Command{
 		Use:   "track PATH [PATH ...]",
 		Short: "Add files to dotfiles/ and symlink them",
@@ -525,17 +528,36 @@ func runSnapshot(cmd *cobra.Command, args []string) error {
 var scheduleHour int
 var scheduleMinute int
 
+func scheduleShellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
+}
+
 func runSchedule(cmd *cobra.Command, args []string) error {
-	repoDir := projectDir()
-	profile, err := resolveProfile()
-	if err != nil {
-		return err
-	}
 	if scheduleHour < 0 || scheduleHour > 23 {
 		return fmt.Errorf("hour must be 0-23")
 	}
 	if scheduleMinute < 0 || scheduleMinute > 59 {
 		return fmt.Errorf("minute must be 0-59")
+	}
+	repoDir, err := setupRepoDir()
+	if err != nil {
+		return err
+	}
+	repoDir, err = filepath.Abs(repoDir)
+	if err != nil {
+		return err
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	executable, err = filepath.Abs(executable)
+	if err != nil {
+		return err
+	}
+	profile, err := machete.ResolveProfile(repoDir, profileFlag)
+	if err != nil {
+		return err
 	}
 
 	profileSlug := strings.Map(func(r rune) rune {
@@ -563,10 +585,13 @@ func runSchedule(cmd *cobra.Command, args []string) error {
 	runnerContent := fmt.Sprintf(`#!/usr/bin/env bash
 set -euo pipefail
 
-cd "%s"
-./machete sync --profile "%s"
-./machete update --profile "%s"
-`, repoDir, profile, profile)
+export MACHETE_REPO_DIR=%s
+cd -- %s
+%s sync --profile %s
+%s update --profile %s
+`, scheduleShellQuote(repoDir), scheduleShellQuote(repoDir),
+		scheduleShellQuote(executable), scheduleShellQuote(profile),
+		scheduleShellQuote(executable), scheduleShellQuote(profile))
 	os.WriteFile(runnerPath, []byte(runnerContent), 0755)
 
 	plistContent := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
@@ -816,24 +841,44 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 // --- sync ---
 
 func runSync(cmd *cobra.Command, args []string) error {
+	return syncWithCommands(machete.CreateSnapshotTag, machete.CombinedOutput, machete.ExecCmd)
+}
+
+// Keep setup injectable so sync tests cannot apply host configuration.
+func syncWithCommands(
+	snapshot func(string, string) (string, error),
+	output func(string, ...string) (string, error),
+	run func(string, ...string) error,
+) error {
 	repoDir := projectDir()
-	_, _ = resolveProfile()
+	profile, err := resolveProfile()
+	if err != nil {
+		return err
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	executable, err = filepath.Abs(executable)
+	if err != nil {
+		return err
+	}
 
 	fmt.Println("==> Creating rollback snapshot")
-	if tag, err := machete.CreateSnapshotTag(repoDir, "sync"); err == nil && tag != "" {
+	if tag, err := snapshot(repoDir, "sync"); err == nil && tag != "" {
 		fmt.Printf("     - %s\n", tag)
 	} else {
 		fmt.Println("     - Skipping rollback snapshot.")
 	}
 
 	fmt.Println("==> Pulling latest (fast-forward only)")
-	_, err := machete.CombinedOutput("git", "pull", "--ff-only")
+	_, err = output("git", "pull", "--ff-only")
 	if err != nil {
 		return fmt.Errorf("git pull failed: %v", err)
 	}
 
 	fmt.Println("==> Re-applying setup")
-	return machete.ExecCmd("machete", "setup", "--yes")
+	return run(executable, "setup", "--yes", "--profile", profile)
 }
 
 // --- profile ---
