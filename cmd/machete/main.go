@@ -697,7 +697,10 @@ func runUntrack(cmd *cobra.Command, args []string) error {
 var uninstallApply bool
 
 func runUninstall(cmd *cobra.Command, args []string) error {
-	repoDir := projectDir()
+	repoDir, err := setupRepoDir()
+	if err != nil {
+		return err
+	}
 	selectProfile := machete.LookupProfile
 	if uninstallApply {
 		selectProfile = machete.ResolveProfile
