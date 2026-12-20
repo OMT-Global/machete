@@ -8,6 +8,7 @@ fi
 
 if [[ "${GITHUB_ACTIONS:-}" == "true" && "${RUNNER_OS:-}" == "Linux" ]]; then
   python3 scripts/ci/test-ubuntu-drift.py
+  python3 scripts/ci/test-reinstreq.py
 fi
 
 echo "Checking Go module metadata."

@@ -5,6 +5,8 @@ export LC_ALL=C
 profile=${1:-profiles/ubuntu}
 status=0
 error() { echo "inspection failed: $*" >&2; exit 1; }
+db_status=${DPKG_ADMINDIR:-${DPKG_ROOT:-}/var/lib/dpkg}/status
+[[ -f $db_status && -r $db_status && -s $db_status ]] || error "package database"
 for list in packages/apt.txt defaults/systemd-services.txt; do
   file=$profile/$list
   [[ -f $file && -r $file ]] || error "$file"
@@ -15,8 +17,8 @@ for list in packages/apt.txt defaults/systemd-services.txt; do
     count=$((count+1))
     rc=0
     if [[ $list == packages/* ]]; then
-      state=$(dpkg-query -W -f='${db:Status-Status}' -- "$name") || rc=$?
-      if [[ $rc == 0 && $state == installed ]]; then continue; fi
+      state=$(dpkg-query -W -f='${db:Status-Status}:${db:Status-Eflag}' -- "$name") || rc=$?
+      if [[ $rc == 0 && $state == installed:ok ]]; then continue; fi
       if [[ $rc == 1 && -z $state ]]; then state=missing
       elif [[ $rc != 0 || -z $state ]]; then error "package $name"; fi
       echo "package $name: $state"
