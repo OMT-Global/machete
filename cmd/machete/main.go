@@ -176,6 +176,7 @@ Usage:
 
 // --- setup ---
 
+var findBrewBin = machete.FindBrewBin
 var homebrewShellEnv bool
 var setupYes bool
 
@@ -232,7 +233,7 @@ func runMacSetup(repoDir, profile string) error {
 	}
 
 	fmt.Println("==> Ensuring Homebrew is installed")
-	brewBin, brewErr := machete.FindBrewBin()
+	brewBin, brewErr := findBrewBin()
 	if brewErr != nil {
 		fmt.Println("    Installing Homebrew...")
 		bashCmd := exec.Command("bash", "-c",
@@ -242,7 +243,7 @@ func runMacSetup(repoDir, profile string) error {
 		if err := bashCmd.Run(); err != nil {
 			return fmt.Errorf("install Homebrew: %w", err)
 		}
-		brewBin, brewErr = machete.FindBrewBin()
+		brewBin, brewErr = findBrewBin()
 		if brewErr != nil {
 			return fmt.Errorf("Homebrew not found after install attempt")
 		}
@@ -263,7 +264,7 @@ func runMacSetup(repoDir, profile string) error {
 
 	fmt.Println("==> Restoring Homebrew services")
 	brewServicesFile := machete.BrewServicesFile(repoDir, profile)
-	if err := machete.BrewServicesRestore(brewServicesFile); err != nil {
+	if err := machete.BrewServicesRestoreWithBin(brewServicesFile, brewBin); err != nil {
 		return fmt.Errorf("restore Homebrew services: %w", err)
 	}
 
@@ -743,13 +744,9 @@ func runServices(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	if machete.HasCommand("brew") == "" {
-		return fmt.Errorf("Homebrew not found; run ./machete setup first.")
-	}
-
 	fmt.Println("==> Restoring Homebrew services")
 	servicesFile := machete.BrewServicesFile(repoDir, profile)
-	return machete.BrewServicesRestore(servicesFile)
+	return machete.BrewServicesRestoreWithLookup(servicesFile, findBrewBin)
 }
 
 // --- history ---
