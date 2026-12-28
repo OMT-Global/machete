@@ -630,6 +630,18 @@ func LatestSnapshotTag(repoDir string) (string, error) {
 
 // BrewServicesRestore starts each service from the saved list.
 func BrewServicesRestore(servicesFile string) error {
+	return BrewServicesRestoreWithLookup(servicesFile, FindBrewBin)
+}
+
+// BrewServicesRestoreWithBin reuses setup's executable before it is on PATH.
+func BrewServicesRestoreWithBin(servicesFile, brewBin string) error {
+	return BrewServicesRestoreWithLookup(servicesFile, func() (string, error) {
+		return brewBin, nil
+	})
+}
+
+// BrewServicesRestoreWithLookup resolves Homebrew only for a valid, nonempty list.
+func BrewServicesRestoreWithLookup(servicesFile string, lookup func() (string, error)) error {
 	if _, err := os.Lstat(servicesFile); os.IsNotExist(err) {
 		fmt.Println("    No brew-services.txt found; skipping.")
 		return nil
@@ -659,9 +671,16 @@ func BrewServicesRestore(servicesFile string) error {
 	if len(services) == 0 {
 		return nil
 	}
+	brewBin, err := lookup()
+	if err != nil {
+		return fmt.Errorf("Homebrew not found; run ./machete setup first.")
+	}
+	if _, err := exec.LookPath(brewBin); err != nil {
+		return fmt.Errorf("cannot run Homebrew: %w", err)
+	}
 	for _, svc := range services {
 		fmt.Printf("    - Starting %s\n", svc)
-		if _, err := CombinedOutput("brew", "services", "start", svc); err != nil {
+		if _, err := CombinedOutput(brewBin, "services", "start", svc); err != nil {
 			fmt.Printf("    [!] %s: failed to start\n", svc)
 		}
 	}
